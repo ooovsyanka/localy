@@ -972,18 +972,64 @@ fn try_auto_fix_config_error(folder: &Path, line: &str) -> Option<String> {
     None
 }
 
+fn extract_java_version_number(lower: &str) -> Option<u32> {
+    let parse_ver_prefix = |s: &str| -> Option<u32> {
+        let trimmed = s.trim_start_matches(|c: char| matches!(c, 'v' | 'V' | '(' | '\'' | '"'));
+        let num_str = if let Some(after_1dot) = trimmed.strip_prefix("1.") {
+            after_1dot
+        } else {
+            trimmed
+        };
+        let digits: String = num_str.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let ver = digits.parse::<u32>().ok()?;
+        if (7..=40).contains(&ver) {
+            Some(ver)
+        } else {
+            None
+        }
+    };
+
+    for prefix in ["java ", "jre ", "jdk "] {
+        let mut scan = lower;
+        while let Some(idx) = scan.find(prefix) {
+            let rest = &scan[idx + prefix.len()..];
+            if let Some(ver) = parse_ver_prefix(rest) {
+                return Some(ver);
+            }
+            scan = rest;
+        }
+    }
+
+    if lower.contains("java") {
+        for prefix in ["with version ", "requires version "] {
+            if let Some(idx) = lower.find(prefix) {
+                if let Some(ver) = parse_ver_prefix(&lower[idx + prefix.len()..]) {
+                    return Some(ver);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn detect_java_issue(
     line: &str,
     server_id: Option<&str>,
     mc_version: Option<&str>,
 ) -> Option<JavaIssue> {
     let lower = line.to_lowercase();
+    if lower.contains("will require") || lower.contains("in the future") {
+        return None;
+    }
     let fallback_rec = mc_version.map(recommended_java_for_mc_version).unwrap_or(21);
 
     let is_too_new = lower.contains("appclassloader cannot be cast to")
         || lower.contains("unsupported class file major version")
         || lower.contains("inaccessibleobjectexception")
         || (lower.contains("module java.base does not") && lower.contains("opens"))
+        || lower.contains("only up to java")
+        || lower.contains("maximum supported java")
         || lower.contains("java version is too new")
         || lower.contains("you are running an unsupported java version")
         || lower.contains("not supported on java")
@@ -992,6 +1038,10 @@ fn detect_java_issue(
     if is_too_new {
         let rec = if lower.contains("appclassloader cannot be cast to") {
             8
+        } else if lower.contains("only up to java") || lower.contains("maximum supported java") {
+            extract_java_version_number(&lower)
+                .or_else(|| mc_version.map(recommended_java_for_mc_version))
+                .unwrap_or(17)
         } else if let Some(ver) = mc_version {
             recommended_java_for_mc_version(ver)
         } else {
@@ -1009,7 +1059,18 @@ fn detect_java_issue(
         || lower.contains("unsupported java detected")
         || lower.contains("outdated java")
         || lower.contains("please update java")
-        || (lower.contains("requires java") && !lower.contains("plugin"));
+        || lower.contains("download java ")
+        || (!lower.contains("plugin")
+            && lower.contains("java")
+            && (lower.contains("requires ")
+                || lower.contains("at least java")
+                || lower.contains("or above")
+                || lower.contains("or higher")
+                || lower.contains("or newer")
+                || lower.contains("or later")
+                || lower.contains("must be run with java")
+                || lower.contains("must run on java")
+                || lower.contains("needs java")));
 
     if !is_outdated {
         return None;
@@ -1040,15 +1101,7 @@ fn detect_java_issue(
     }
 
     if required.is_none() {
-        if let Some(idx) = lower.find("java ") {
-            let rest = &lower[idx + "java ".len()..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(ver) = digits.parse::<u32>() {
-                if (8..=40).contains(&ver) {
-                    required = Some(ver);
-                }
-            }
-        }
+        required = extract_java_version_number(&lower);
     }
 
     Some(JavaIssue::Outdated {
@@ -1090,6 +1143,58 @@ mod tests {
                 server_id: None,
                 required: 21
             })
+        );
+        assert_eq!(
+            detect_java_issue(
+                "Minecraft 1.19 requires running the server with Java 17 or above. Download Java 17 (or above) from https://adoptium.net/",
+                None,
+                None
+            ),
+            Some(JavaIssue::Outdated {
+                server_id: None,
+                required: 17
+            })
+        );
+        assert_eq!(
+            detect_java_issue(
+                "Unsupported Java detected (52.0). This version of Minecraft requires at least Java 17.",
+                None,
+                None
+            ),
+            Some(JavaIssue::Outdated {
+                server_id: None,
+                required: 17
+            })
+        );
+        assert_eq!(
+            detect_java_issue(
+                "Unsupported Java detected (65.0). Only up to Java 21 is supported.",
+                None,
+                None
+            ),
+            Some(JavaIssue::TooNew {
+                server_id: None,
+                recommended: 21
+            })
+        );
+        assert_eq!(
+            detect_java_issue("Replace 'Java' (java) 8 with version 17 or later", None, None),
+            Some(JavaIssue::Outdated {
+                server_id: None,
+                required: 17
+            })
+        );
+        assert_eq!(
+            detect_java_issue("[12:00:00 INFO]: Starting minecraft server version 1.19 on Java 17", None, None),
+            None
+        );
+        assert_eq!(
+            detect_java_issue("[12:00:00 WARN]: Plugin Example requires Java 21", None, None),
+            None
+        );
+        assert_eq!(
+            detect_java_issue("[12:00:00 WARN]: Paper will require Java 21 in the future", None, None),
+            None
         );
         let too_new = "java.lang.ClassCastException: class jdk.internal.loader.ClassLoaders$AppClassLoader cannot be cast to class java.net.URLClassLoader";
         assert_eq!(
