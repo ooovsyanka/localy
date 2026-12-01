@@ -1,1 +1,27 @@
 1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION     1,1,0,0
+PRODUCTVERSION  1,1,0,0
+FILEOS          0x40004
+FILETYPE        0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "ooovsyanka"
+            VALUE "FileDescription",  "localy - Minecraft server controller"
+            VALUE "FileVersion",      "1.1.0.0"
+            VALUE "InternalName",     "localy"
+            VALUE "LegalCopyright",   "GNU GPL v3.0"
+            VALUE "OriginalFilename", "localy.exe"
+            VALUE "ProductName",      "localy"
+            VALUE "ProductVersion",   "v1.1-beta"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
