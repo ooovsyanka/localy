@@ -17,7 +17,7 @@ use crate::cores::{catalog_entry, CoreKind};
 use crate::server::{ServerManager, ServerStatus};
 use crate::updater::{check_for_update, UpdateInfo};
 use console::ConsoleGalleyCache;
-use core_library::{load_core_logo_texture, CoreLibraryModal, CoreLibraryOutcome};
+use core_library::{load_core_small_icon_texture, CoreLibraryModal, CoreLibraryOutcome};
 use dialogs::{CoreInfoModal, DeleteConfirmModal, JavaModalState, UpdateModalState};
 use eframe::egui::{self, Color32, Frame, Margin, Rounding, Sense, TextureHandle, Vec2};
 use presets_modal::PresetsModalState;
@@ -204,7 +204,7 @@ impl LocalyApp {
             ServerCore::NeoForge => Some(CoreKind::NeoForge),
             _ => None,
         };
-        let loaded = kind_opt.and_then(|k| load_core_logo_texture(ctx, catalog_entry(k)));
+        let loaded = kind_opt.and_then(|k| load_core_small_icon_texture(ctx, catalog_entry(k)));
         self.core_icon_cache.insert(core, loaded.clone());
         loaded
     }
@@ -233,8 +233,10 @@ impl LocalyApp {
             .pick_folder()
         {
             let now = ctx.input(|i| i.time);
+            let default_name = self.next_new_server_name(&parent_dir);
             self.server_modal = Some(ServerModalDraft::for_create_new(
                 parent_dir,
+                default_name,
                 self.system_ram_mb,
                 now,
             ));
@@ -278,9 +280,26 @@ impl LocalyApp {
     }
 
     fn delete_server(&mut self, server_id: &str) {
+        let removed_img = self
+            .config
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .and_then(|s| s.image_path.clone());
         self.manager.remove_server(server_id);
         self.core_cache.remove(server_id);
+        self.command_history.remove(server_id);
         self.config.servers.retain(|s| s.id != server_id);
+        if let Some(img) = removed_img {
+            let still_used = self
+                .config
+                .servers
+                .iter()
+                .any(|s| s.image_path.as_deref() == Some(img.as_str()));
+            if !still_used {
+                self.banner_cache.remove(&img);
+            }
+        }
         if self.config.selected_id.as_deref() == Some(server_id) {
             self.config.selected_id = self.config.servers.first().map(|s| s.id.clone());
         }
@@ -311,10 +330,7 @@ impl eframe::App for LocalyApp {
         self.manager.tick_slp(&self.config.servers, ctx.clone());
 
         if let Some(issue) = self.manager.take_java_issue(&self.config.servers) {
-            self.java_modal = Some(JavaModalState {
-                issue,
-                fade_start: ctx.input(|i| i.time),
-            });
+            self.java_modal = Some(JavaModalState::new(issue, ctx.input(|i| i.time)));
         }
 
         let any_active = self.config.servers.iter().any(|s| {
@@ -451,6 +467,20 @@ impl eframe::App for LocalyApp {
                     self.draw_server_modal(ctx);
                     ctx.request_repaint();
                 }
+                CoreLibraryOutcome::NeedJava {
+                    server_id,
+                    recommended,
+                } => {
+                    self.core_library_modal = Some(lib);
+                    self.java_modal = Some(JavaModalState::new(
+                        crate::server::JavaIssue::Missing {
+                            server_id,
+                            recommended,
+                        },
+                        ctx.input(|i| i.time),
+                    ));
+                    ctx.request_repaint();
+                }
             }
         } else if self.core_info_modal.is_some() {
             self.draw_core_info_modal(ctx);
@@ -464,7 +494,6 @@ impl eframe::App for LocalyApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.config.save();
         self.manager.shutdown_all();
     }
 }

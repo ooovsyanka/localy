@@ -158,6 +158,22 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    pub fn data_dir() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join("localy.json").exists() || dir.join("mc-control.json").exists() {
+                    return dir.to_path_buf();
+                }
+            }
+        }
+        if let Some(cfg_dir) = dirs::config_dir() {
+            let localy_dir = cfg_dir.join("localy");
+            let _ = fs::create_dir_all(&localy_dir);
+            return localy_dir;
+        }
+        PathBuf::from(".")
+    }
+
     pub fn config_path() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {

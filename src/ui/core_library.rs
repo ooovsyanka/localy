@@ -8,12 +8,16 @@ use super::theme::{
     ease_out_cubic, font_inter, font_unbounded, font_unbounded_bold, lerp_f32, modal_fade_alpha,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use super::widgets::{draw_back_pill, draw_custom_scrollbar, truncate_text};
+use super::widgets::{
+    draw_back_pill, draw_custom_scrollbar, eval_progress_close_anim, paint_progress_finish_pill,
+    truncate_text,
+};
 use crate::cores::{
     catalog_entry, download_core_version, download_core_version_to_file, fetch_versions,
     open_url_in_browser, suggested_jar_filename, CoreBadge, CoreCatalogEntry, CoreKind,
     CoreVersionEntry, InstalledCoreResult, CORE_CATALOG,
 };
+use crate::java::{has_any_java, recommended_java_for_mc_version};
 use eframe::egui::{
     self, scroll_area::ScrollBarVisibility, Align, Align2, Color32, ColorImage, CursorIcon, Event,
     Frame, Key, Layout, Margin, MouseWheelUnit, Pos2, Rect, RichText, Rounding, ScrollArea, Sense,
@@ -43,6 +47,10 @@ pub enum CoreLibraryOutcome {
         build: Option<String>,
         jar_name: String,
         staged_path: PathBuf,
+    },
+    NeedJava {
+        server_id: Option<String>,
+        recommended: u32,
     },
 }
 
@@ -86,6 +94,8 @@ struct CoreInstallerState {
     download: Option<DownloadJob>,
     download_error: Option<String>,
     install_done_start: Option<f64>,
+    close_done_start: Option<f64>,
+    pending_new_server_result: Option<CoreLibraryOutcome>,
     text_fade_val: f32,
 }
 
@@ -120,6 +130,8 @@ impl CoreInstallerState {
             download: None,
             download_error: None,
             install_done_start: None,
+            close_done_start: None,
+            pending_new_server_result: None,
             text_fade_val: 1.0,
         }
     }
@@ -157,22 +169,43 @@ impl CoreInstallerState {
     }
 }
 
-pub fn load_core_logo_texture(
+fn load_core_logo_texture_sized(
     ctx: &egui::Context,
     entry: &CoreCatalogEntry,
+    max_dim: u32,
+    key_suffix: &str,
 ) -> Option<TextureHandle> {
     entry.logo_png.and_then(|bytes| {
         let img = image::load_from_memory(bytes).ok()?;
-        let rgba = img.to_rgba8();
+        let resized = if img.width() > max_dim || img.height() > max_dim {
+            img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        let rgba = resized.to_rgba8();
         let (w, h) = rgba.dimensions();
         let color_img =
             ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
         Some(ctx.load_texture(
-            format!("core_logo_{:?}", entry.kind),
+            format!("core_logo_{:?}_{}", entry.kind, key_suffix),
             color_img,
             TextureOptions::LINEAR,
         ))
     })
+}
+
+pub fn load_core_logo_texture(
+    ctx: &egui::Context,
+    entry: &CoreCatalogEntry,
+) -> Option<TextureHandle> {
+    load_core_logo_texture_sized(ctx, entry, 168, "lg")
+}
+
+pub fn load_core_small_icon_texture(
+    ctx: &egui::Context,
+    entry: &CoreCatalogEntry,
+) -> Option<TextureHandle> {
+    load_core_logo_texture_sized(ctx, entry, 48, "sm")
 }
 
 pub struct CoreLibraryModal {
@@ -758,14 +791,15 @@ impl CoreLibraryModal {
                             }
                             CoreLibraryMode::SelectForNewServer { staging_dir, .. } => {
                                 let staged_path = staging_dir.join(&installed.jar_name);
-                                ctx.request_repaint();
-                                return CoreLibraryOutcome::SelectedForNewServer {
-                                    kind: inst.kind,
-                                    version: installed.version,
-                                    build: installed.build,
-                                    jar_name: installed.jar_name,
-                                    staged_path,
-                                };
+                                inst.pending_new_server_result =
+                                    Some(CoreLibraryOutcome::SelectedForNewServer {
+                                        kind: inst.kind,
+                                        version: installed.version,
+                                        build: installed.build,
+                                        jar_name: installed.jar_name,
+                                        staged_path,
+                                    });
+                                inst.close_done_start = Some(ctx.input(|i| i.time));
                             }
                         }
                         ctx.request_repaint();
@@ -773,6 +807,7 @@ impl CoreLibraryModal {
                     Err(e) => {
                         inst.download_error = Some(e);
                         inst.install_done_start = None;
+                        inst.close_done_start = None;
                     }
                 }
             } else {
@@ -780,7 +815,20 @@ impl CoreLibraryModal {
             }
         }
 
-        let is_downloading = inst.is_downloading();
+        let close_anim = inst
+            .close_done_start
+            .map(|t0| eval_progress_close_anim(ctx, t0));
+        if let Some(anim) = close_anim {
+            if anim.finished {
+                ctx.request_repaint();
+                return inst
+                    .pending_new_server_result
+                    .take()
+                    .unwrap_or(CoreLibraryOutcome::BackToCaller);
+            }
+        }
+
+        let is_downloading = inst.is_downloading() || inst.close_done_start.is_some();
         let now = ctx.input(|i| i.time);
         let mut done_white_alpha = 0.0_f32;
         let mut check_alpha = 0.0_f32;
@@ -829,7 +877,8 @@ impl CoreLibraryModal {
 
         inst.update_scroll(ctx);
 
-        let window_alpha = modal_fade_alpha(ctx, self.window_fade_start);
+        let window_alpha = modal_fade_alpha(ctx, self.window_fade_start)
+            * close_anim.map(|a| a.window_alpha).unwrap_or(1.0);
         let card_rect = Self::modal_rect(ctx);
 
         egui::Area::new(egui::Id::new("core_library_modal_card"))
@@ -1167,46 +1216,55 @@ impl CoreLibraryModal {
                                             Color32::from_rgb(21, 21, 21),
                                         );
 
-                                        if let Some(ref job) = inst.download {
-                                            let fill_w =
-                                                pill_rect.width() * job.display_progress.clamp(0.0, 1.0);
-                                            if fill_w > 0.5 {
-                                                let fill_clip = Rect::from_min_size(
-                                                    pill_rect.min,
-                                                    Vec2::new(fill_w, pill_rect.height()),
-                                                );
-                                                ui.painter()
-                                                    .with_clip_rect(fill_clip)
-                                                    .rect_filled(
-                                                        pill_rect,
-                                                        Rounding::same(7.0),
-                                                        Color32::from_rgb(240, 240, 240),
-                                                    );
-                                            }
-                                        } else if done_white_alpha > 0.01 {
-                                            wheel_painter.rect_filled(
-                                                pill_rect,
-                                                Rounding::same(7.0),
-                                                Color32::from_rgba_unmultiplied(
-                                                    240,
-                                                    240,
-                                                    240,
-                                                    (255.0 * done_white_alpha) as u8,
-                                                ),
-                                            );
-                                        }
-
-                                        if check_alpha > 0.01 {
-                                            draw_check_icon(
+                                        if let Some(anim) = close_anim {
+                                            paint_progress_finish_pill(
                                                 &wheel_painter,
-                                                pill_rect.center(),
-                                                Color32::from_rgba_unmultiplied(
-                                                    242,
-                                                    242,
-                                                    242,
-                                                    (255.0 * check_alpha) as u8,
-                                                ),
+                                                pill_rect,
+                                                7.0,
+                                                anim,
                                             );
+                                        } else {
+                                            if let Some(ref job) = inst.download {
+                                                let fill_w = pill_rect.width()
+                                                    * job.display_progress.clamp(0.0, 1.0);
+                                                if fill_w > 0.5 {
+                                                    let fill_clip = Rect::from_min_size(
+                                                        pill_rect.min,
+                                                        Vec2::new(fill_w, pill_rect.height()),
+                                                    );
+                                                    ui.painter()
+                                                        .with_clip_rect(fill_clip)
+                                                        .rect_filled(
+                                                            pill_rect,
+                                                            Rounding::same(7.0),
+                                                            Color32::from_rgb(240, 240, 240),
+                                                        );
+                                                }
+                                            } else if done_white_alpha > 0.01 {
+                                                wheel_painter.rect_filled(
+                                                    pill_rect,
+                                                    Rounding::same(7.0),
+                                                    Color32::from_rgba_unmultiplied(
+                                                        240,
+                                                        240,
+                                                        240,
+                                                        (255.0 * done_white_alpha) as u8,
+                                                    ),
+                                                );
+                                            }
+
+                                            if check_alpha > 0.01 {
+                                                draw_check_icon(
+                                                    &wheel_painter,
+                                                    pill_rect.center(),
+                                                    Color32::from_rgba_unmultiplied(
+                                                        242,
+                                                        242,
+                                                        242,
+                                                        (255.0 * check_alpha) as u8,
+                                                    ),
+                                                );
+                                            }
                                         }
 
                                         let first_i =
@@ -1583,6 +1641,20 @@ impl CoreLibraryModal {
         if start_install_req && !inst.versions.is_empty() {
             let active_idx = (inst.scroll_pos.round() as usize).min(inst.versions.len() - 1);
             let ver_entry = inst.versions[active_idx].clone();
+            if inst.kind != CoreKind::PumpkinMC && !has_any_java() {
+                let server_id = match &self.mode {
+                    CoreLibraryMode::ReplaceExistingServer { server_id, .. } => {
+                        Some(server_id.clone())
+                    }
+                    CoreLibraryMode::SelectForNewServer { .. } => None,
+                };
+                let recommended = recommended_java_for_mc_version(&ver_entry.version);
+                self.installer = Some(inst);
+                return CoreLibraryOutcome::NeedJava {
+                    server_id,
+                    recommended,
+                };
+            }
             let dest_dir = self.download_dest_dir();
             let progress = Arc::new(Mutex::new(0.0_f32));
             let result: Arc<Mutex<Option<Result<InstalledCoreResult, String>>>> =
@@ -1637,7 +1709,7 @@ impl CoreLibraryModal {
             }
         }
 
-        if !inst.is_downloading() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !is_downloading && ctx.input(|i| i.key_pressed(Key::Escape)) {
             keep_installer = false;
         }
 

@@ -2,6 +2,7 @@
 
 mod config;
 mod cores;
+mod java;
 mod server;
 mod ui;
 mod updater;
@@ -25,6 +26,9 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1040.0, 630.0])
             .with_min_inner_size([740.0, 460.0])
             .with_icon(Arc::new(load_app_icon())),
+        depth_buffer: 0,
+        stencil_buffer: 0,
+        multisampling: 0,
         ..Default::default()
     };
 
@@ -40,7 +44,7 @@ fn main() -> eframe::Result<()> {
 }
 
 fn setup_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
 
     fonts
         .font_data
@@ -62,16 +66,14 @@ fn setup_fonts(ctx: &egui::Context) {
         FontData::from_static(JETBRAINS_MONO),
     );
 
-    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
-    prop.insert(0, "montserrat".to_owned());
-    prop.insert(0, "inter".to_owned());
-
-    fonts
-        .families
-        .entry(FontFamily::Monospace)
-        .or_default()
-        .insert(0, "jetbrains_mono".to_owned());
-
+    fonts.families.insert(
+        FontFamily::Proportional,
+        vec!["inter".to_owned(), "montserrat".to_owned()],
+    );
+    fonts.families.insert(
+        FontFamily::Monospace,
+        vec!["jetbrains_mono".to_owned(), "inter".to_owned()],
+    );
     fonts.families.insert(
         FontFamily::Name("unbounded".into()),
         vec!["unbounded_medium".to_owned(), "inter".to_owned()],
@@ -94,7 +96,12 @@ fn setup_fonts(ctx: &egui::Context) {
 
 fn load_app_icon() -> IconData {
     if let Ok(img) = image::load_from_memory(APP_ICON_PNG) {
-        let rgba = img.to_rgba8();
+        let resized = if img.width() > 64 || img.height() > 64 {
+            img.resize(64, 64, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        let rgba = resized.to_rgba8();
         let (width, height) = rgba.dimensions();
         return IconData {
             rgba: rgba.into_raw(),

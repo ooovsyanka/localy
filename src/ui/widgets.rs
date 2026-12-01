@@ -1,4 +1,6 @@
-use super::icons::{draw_back_arrow_icon, draw_dashed_rounded_rect, draw_plus_icon};
+use super::icons::{
+    draw_back_arrow_icon, draw_check_icon, draw_dashed_rounded_rect, draw_plus_icon,
+};
 use super::ripple::handle_ripple;
 use super::theme::{
     cover_crop_uv, ease_out_cubic, font_inter, font_montserrat, font_unbounded, lerp_f32,
@@ -9,6 +11,95 @@ use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, Rounding, Sense, Stroke,
     TextEdit, TextureHandle, Vec2,
 };
+
+pub const PROGRESS_FINISH_CLOSE_DURATION: f32 = 0.72;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProgressFinishFrame {
+    pub done_white_alpha: f32,
+    pub check_alpha: f32,
+    pub window_alpha: f32,
+    pub finished: bool,
+}
+
+pub fn eval_progress_close_anim(ctx: &egui::Context, done_start: f64) -> ProgressFinishFrame {
+    let now = ctx.input(|i| i.time);
+    let elapsed = ((now - done_start) as f32).max(0.0);
+    if elapsed >= PROGRESS_FINISH_CLOSE_DURATION {
+        return ProgressFinishFrame {
+            done_white_alpha: 0.0,
+            check_alpha: 0.0,
+            window_alpha: 0.0,
+            finished: true,
+        };
+    }
+    ctx.request_repaint();
+
+    let done_white_alpha = if elapsed < 0.16 {
+        1.0 - ease_out_cubic(elapsed / 0.16)
+    } else {
+        0.0
+    };
+    let check_alpha = if elapsed < 0.06 {
+        0.0
+    } else if elapsed < 0.22 {
+        ease_out_cubic((elapsed - 0.06) / 0.16)
+    } else {
+        1.0
+    };
+    let window_alpha = if elapsed < 0.50 {
+        1.0
+    } else {
+        1.0 - ease_out_cubic(((elapsed - 0.50) / (PROGRESS_FINISH_CLOSE_DURATION - 0.50)).clamp(0.0, 1.0))
+    };
+
+    ProgressFinishFrame {
+        done_white_alpha,
+        check_alpha,
+        window_alpha,
+        finished: false,
+    }
+}
+
+pub fn paint_progress_finish_pill(
+    painter: &egui::Painter,
+    rect: Rect,
+    rounding: f32,
+    anim: ProgressFinishFrame,
+) {
+    painter.rect_filled(rect, Rounding::same(rounding), Color32::from_rgb(21, 21, 21));
+    if anim.done_white_alpha > 0.01 {
+        painter.rect_filled(
+            rect,
+            Rounding::same(rounding),
+            Color32::from_rgba_unmultiplied(240, 240, 240, (255.0 * anim.done_white_alpha) as u8),
+        );
+    }
+    if anim.check_alpha > 0.01 {
+        draw_check_icon(
+            painter,
+            rect.center(),
+            Color32::from_rgba_unmultiplied(242, 242, 242, (255.0 * anim.check_alpha) as u8),
+        );
+    }
+}
+
+pub fn args_contain_ram(args: &str) -> bool {
+    for tok in args.split_whitespace() {
+        let lower = tok.to_lowercase();
+        if lower.starts_with("-xms")
+            || lower.starts_with("-xmx")
+            || lower.starts_with("-xx:maxram")
+            || lower.starts_with("-xx:initialram")
+            || lower.starts_with("-xx:minram")
+            || lower.starts_with("-xx:maxheapsize")
+            || lower.starts_with("-xx:initialheapsize")
+        {
+            return true;
+        }
+    }
+    false
+}
 
 pub enum BannerAction {
     None,
