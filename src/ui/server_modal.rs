@@ -1,4 +1,5 @@
 use super::core_library::{load_core_logo_texture, CoreLibraryModal};
+use super::dialogs::JavaModalState;
 use super::icons::{
     draw_box_icon, draw_check_icon, draw_chevron_right_icon, draw_mod_arrows_icon,
     draw_pencil_icon, draw_plus_icon, draw_swap_arrows_icon, draw_terminal_prompt_icon,
@@ -2090,7 +2091,10 @@ impl LocalyApp {
             if meta.core_kind != CoreKind::PumpkinMC && !is_java_installed() {
                 draft.create_meta = Some(meta);
                 self.server_modal = Some(draft);
-                self.java_missing_modal = Some(ctx.input(|i| i.time));
+                self.java_modal = Some(JavaModalState {
+                    issue: crate::server::JavaIssue::Missing,
+                    fade_start: ctx.input(|i| i.time),
+                });
                 ctx.request_repaint();
                 return;
             }

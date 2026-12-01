@@ -41,6 +41,12 @@ pub enum LogLevel {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JavaIssue {
+    Missing,
+    Outdated { required: Option<u32> },
+}
+
 #[derive(Debug, Clone)]
 pub struct LogLine {
     pub text: String,
@@ -60,6 +66,7 @@ pub struct ServerRuntime {
     pub pending_restart: bool,
     pub auto_fix_attempted: bool,
     pub pending_auto_fix_lines: Vec<String>,
+    pub java_issue: Option<JavaIssue>,
     pub last_slp_check: Instant,
     pub slp_in_flight: bool,
     pub log_version: u64,
@@ -79,6 +86,7 @@ impl Default for ServerRuntime {
             pending_restart: false,
             auto_fix_attempted: false,
             pending_auto_fix_lines: Vec::new(),
+            java_issue: None,
             last_slp_check: Instant::now() - Duration::from_secs(10),
             slp_in_flight: false,
             log_version: 0,
@@ -185,8 +193,22 @@ impl ServerManager {
         if let Ok(mut rt) = rt_arc.lock() {
             rt.auto_fix_attempted = false;
             rt.pending_auto_fix_lines.clear();
+            rt.java_issue = None;
         }
         start_server_with_runtime(rt_arc, cfg.clone(), ctx);
+    }
+
+    pub fn take_java_issue(&self, servers: &[ServerConfig]) -> Option<JavaIssue> {
+        for cfg in servers {
+            if let Some(rt_arc) = self.runtimes.get(&cfg.id) {
+                if let Ok(mut rt) = rt_arc.lock() {
+                    if let Some(issue) = rt.java_issue.take() {
+                        return Some(issue);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn stop_server(&mut self, cfg: &ServerConfig, ctx: egui::Context) {
@@ -452,8 +474,13 @@ fn start_server_with_runtime(
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
+            let is_missing_java = e.kind() == std::io::ErrorKind::NotFound
+                && !cfg.launch_file.to_lowercase().ends_with(".exe");
             if let Ok(mut rt) = rt_arc.lock() {
                 rt.status = ServerStatus::Stopped;
+                if is_missing_java {
+                    rt.java_issue = Some(JavaIssue::Missing);
+                }
                 rt.push_log(
                     format!(
                         "[localy] Ошибка запуска ({}): {}. Убедитесь, что Java установлена и путь указан верно.",
@@ -686,6 +713,12 @@ fn read_stream<R: std::io::Read>(
                         }
                     }
 
+                    if rt.java_issue.is_none() && !clean.contains('<') {
+                        if let Some(required) = detect_outdated_java(&clean) {
+                            rt.java_issue = Some(JavaIssue::Outdated { required });
+                        }
+                    }
+
                     if !rt.auto_fix_attempted
                         && rt.status != ServerStatus::Stopping
                         && !clean.contains('<')
@@ -864,6 +897,53 @@ fn try_auto_fix_config_error(folder: &Path, line: &str) -> Option<String> {
     None
 }
 
+fn detect_outdated_java(line: &str) -> Option<Option<u32>> {
+    let lower = line.to_lowercase();
+    let is_outdated = lower.contains("unsupportedclassversionerror")
+        || lower.contains("compiled by a more recent version of the java runtime")
+        || lower.contains("unsupported major.minor version")
+        || lower.contains("unsupported java detected")
+        || lower.contains("outdated java")
+        || lower.contains("please update java")
+        || (lower.contains("requires java") && !lower.contains("plugin"));
+
+    if !is_outdated {
+        return None;
+    }
+
+    if let Some(idx) = lower.find("class file version ") {
+        let rest = &lower[idx + "class file version ".len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(cfv) = digits.parse::<u32>() {
+            if cfv >= 52 {
+                return Some(Some(cfv - 44));
+            }
+        }
+    }
+
+    if let Some(idx) = lower.find("major.minor version ") {
+        let rest = &lower[idx + "major.minor version ".len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(cfv) = digits.parse::<u32>() {
+            if cfv >= 52 {
+                return Some(Some(cfv - 44));
+            }
+        }
+    }
+
+    if let Some(idx) = lower.find("java ") {
+        let rest = &lower[idx + "java ".len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(ver) = digits.parse::<u32>() {
+            if (8..=40).contains(&ver) {
+                return Some(Some(ver));
+            }
+        }
+    }
+
+    Some(None)
+}
+
 fn force_kill_tree(pid: u32) {
     #[cfg(target_os = "windows")]
     {
@@ -874,5 +954,21 @@ fn force_kill_tree(pid: u32) {
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_outdated_java_from_stderr() {
+        let line = "Exception in thread \"main\" java.lang.UnsupportedClassVersionError: net/minecraft/bundler/Main has been compiled by a more recent version of the Java Runtime (class file version 69.0), this version of the Java Runtime only recognizes class file versions up to 52.0";
+        assert_eq!(detect_outdated_java(line), Some(Some(25)));
+        assert_eq!(
+            detect_outdated_java("Paper requires Java 21 or above"),
+            Some(Some(21))
+        );
+        assert_eq!(detect_outdated_java("[INFO]: Done (2.3s)!"), None);
     }
 }

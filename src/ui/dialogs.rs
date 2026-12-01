@@ -12,6 +12,7 @@ use super::widgets::{draw_light_pill_button, truncate_text};
 use super::LocalyApp;
 use crate::config::CoreInfo;
 use crate::cores::open_url_in_browser;
+use crate::server::JavaIssue;
 use crate::updater::{apply_staged_update_and_relaunch, download_update_binary, UpdateInfo};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Frame, Key, Margin, Pos2, Rect, Rounding, Sense, Vec2,
@@ -48,6 +49,12 @@ pub struct CoreInfoModal {
     pub server_id: String,
     pub server_folder: String,
     pub info: CoreInfo,
+    pub fade_start: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct JavaModalState {
+    pub issue: JavaIssue,
     pub fade_start: f64,
 }
 
@@ -374,18 +381,39 @@ impl LocalyApp {
         }
     }
 
-    pub(super) fn draw_java_missing_modal(&mut self, ctx: &egui::Context) {
-        let Some(fade_start) = self.java_missing_modal else {
+    pub(super) fn draw_java_modal(&mut self, ctx: &egui::Context) {
+        let Some(modal) = self.java_modal else {
             return;
         };
 
         let mut close_modal = false;
         let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, fade_start);
+        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start);
 
         let card_w = 324.0_f32;
         let card_h = 114.0_f32;
         let card_rect = Rect::from_center_size(screen.center(), Vec2::new(card_w, card_h));
+
+        let (title, subtitle, dl_url) = match modal.issue {
+            JavaIssue::Missing => (
+                "У вас не установлена Java",
+                None,
+                "https://adoptium.net/temurin/releases/?os=windows&arch=x64".to_string(),
+            ),
+            JavaIssue::Outdated { required } => (
+                "У вас устаревшая Java",
+                required.map(|v| format!("Требуется Java {} или новее", v)),
+                match required {
+                    Some(v) => format!(
+                        "https://adoptium.net/temurin/releases/?version={}&os=windows&arch=x64",
+                        v
+                    ),
+                    None => {
+                        "https://adoptium.net/temurin/releases/?os=windows&arch=x64".to_string()
+                    }
+                },
+            ),
+        };
 
         egui::Area::new(egui::Id::new("java_missing_modal_card"))
             .fixed_pos(card_rect.min)
@@ -415,10 +443,19 @@ impl LocalyApp {
                         ui.painter().text(
                             Pos2::new(content_rect.left() + 28.0, top_y),
                             Align2::LEFT_CENTER,
-                            "У вас не установлена Java",
+                            title,
                             font_inter(14.5),
                             TEXT_PRIMARY,
                         );
+                        if let Some(ref sub) = subtitle {
+                            ui.painter().text(
+                                Pos2::new(content_rect.left() + 28.0, top_y + 19.0),
+                                Align2::LEFT_CENTER,
+                                sub,
+                                font_inter(12.5),
+                                Color32::from_rgb(175, 175, 175),
+                            );
+                        }
 
                         let btn_h = 24.0_f32;
                         let ok_w = 50.0_f32;
@@ -439,7 +476,7 @@ impl LocalyApp {
                             ui.id().with("java_err_download_btn"),
                             "скачать",
                         ) {
-                            open_url_in_browser("https://adoptium.net/temurin/releases/");
+                            open_url_in_browser(&dl_url);
                         }
                         if draw_light_pill_button(
                             ui,
@@ -458,7 +495,7 @@ impl LocalyApp {
         }
 
         if close_modal {
-            self.java_missing_modal = None;
+            self.java_modal = None;
             if let Some(ref mut draft) = self.server_modal {
                 draft.fade_start = ctx.input(|i| i.time) - 0.045;
             }
