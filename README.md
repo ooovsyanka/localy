@@ -2,6 +2,19 @@
 
 Минималистичный лаунчер и менеджер локальных серверов Minecraft для Windows, написанный на Rust (`eframe` / `egui`).
 
+## Скриншоты
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/console.jpg" alt="Консоль сервера" /></td>
+    <td><img src="docs/screenshots/create-server.png" alt="Создание сервера" /></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/server-settings.jpg" alt="Настройки и server.properties" /></td>
+    <td><img src="docs/screenshots/core-installer.jpg" alt="Библиотека и установка ядер" /></td>
+  </tr>
+</table>
+
 ## Возможности
 
 - Управление несколькими локальными серверами из одного окна (старт, рестарт, остановка, принудительное завершение).
