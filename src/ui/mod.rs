@@ -15,9 +15,10 @@ use crate::config::{
 };
 use crate::cores::{catalog_entry, CoreKind};
 use crate::server::{ServerManager, ServerStatus};
+use crate::updater::{check_for_update, UpdateInfo};
 use console::ConsoleGalleyCache;
 use core_library::{load_core_logo_texture, CoreLibraryModal, CoreLibraryOutcome};
-use dialogs::{CoreInfoModal, DeleteConfirmModal};
+use dialogs::{CoreInfoModal, DeleteConfirmModal, UpdateModalState};
 use eframe::egui::{self, Color32, Frame, Margin, Rounding, Sense, TextureHandle, Vec2};
 use presets_modal::PresetsModalState;
 use ripple::prune_ripples;
@@ -25,6 +26,8 @@ use server_modal::ServerModalDraft;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use theme::{
     apply_theme, ease_out_cubic, lerp_f32, load_texture_from_path, modal_fade_alpha, BG_PURE_BLACK,
 };
@@ -45,6 +48,8 @@ pub struct LocalyApp {
     core_library_modal: Option<CoreLibraryModal>,
     java_missing_modal: Option<f64>,
     delete_confirm_modal: Option<DeleteConfirmModal>,
+    update_modal: Option<UpdateModalState>,
+    update_check_rx: Option<Arc<Mutex<Option<Option<UpdateInfo>>>>>,
     modal_backdrop_start: Option<f64>,
     banner_cache: HashMap<String, Option<(TextureHandle, f32)>>,
     core_cache: HashMap<String, CoreInfo>,
@@ -66,13 +71,23 @@ pub struct LocalyApp {
 }
 
 impl LocalyApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = AppConfig::load();
         let system_ram_mb = total_system_ram_mb();
         let mut manager = ServerManager::new();
         for srv in &config.servers {
             let _ = manager.runtime_for(srv);
         }
+        let update_rx: Arc<Mutex<Option<Option<UpdateInfo>>>> = Arc::new(Mutex::new(None));
+        let update_rx_bg = Arc::clone(&update_rx);
+        let ctx_bg = cc.egui_ctx.clone();
+        thread::spawn(move || {
+            let found = check_for_update();
+            if let Ok(mut guard) = update_rx_bg.lock() {
+                *guard = Some(found);
+            }
+            ctx_bg.request_repaint();
+        });
         Self {
             config,
             manager,
@@ -86,6 +101,8 @@ impl LocalyApp {
             core_library_modal: None,
             java_missing_modal: None,
             delete_confirm_modal: None,
+            update_modal: None,
+            update_check_rx: Some(update_rx),
             modal_backdrop_start: None,
             banner_cache: HashMap::new(),
             core_cache: HashMap::new(),
@@ -108,7 +125,8 @@ impl LocalyApp {
     }
 
     fn has_active_modal(&self) -> bool {
-        self.server_modal.is_some()
+        self.update_modal.is_some()
+            || self.server_modal.is_some()
             || self.presets_modal.is_some()
             || self.core_info_modal.is_some()
             || self.core_library_modal.is_some()
@@ -278,6 +296,18 @@ impl eframe::App for LocalyApp {
         }
         prune_ripples(ctx);
 
+        if self.intro_done {
+            if let Some(ref rx) = self.update_check_rx {
+                if let Some(result) = rx.lock().ok().and_then(|mut g| g.take()) {
+                    self.update_check_rx = None;
+                    if let Some(info) = result {
+                        self.update_modal =
+                            Some(UpdateModalState::new(info, ctx.input(|i| i.time)));
+                    }
+                }
+            }
+        }
+
         self.manager.tick_slp(&self.config.servers, ctx.clone());
 
         let any_active = self.config.servers.iter().any(|s| {
@@ -348,7 +378,9 @@ impl eframe::App for LocalyApp {
             self.modal_backdrop_start = None;
         }
 
-        if self.delete_confirm_modal.is_some() {
+        if self.update_modal.is_some() {
+            self.draw_update_modal(ctx);
+        } else if self.delete_confirm_modal.is_some() {
             self.draw_delete_confirm_modal(ctx);
         } else if self.java_missing_modal.is_some() {
             self.draw_java_missing_modal(ctx);

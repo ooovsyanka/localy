@@ -451,6 +451,36 @@ pub fn draw_exclamation_circle_icon(painter: &egui::Painter, center: Pos2, color
     painter.circle_filled(Pos2::new(center.x, center.y + 3.6), 1.0, color);
 }
 
+pub fn draw_git_branch_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.35_f32, color);
+    let r = 1.9_f32;
+    let top_l = Pos2::new(center.x - 3.6, center.y - 4.8);
+    let bot_l = Pos2::new(center.x - 3.6, center.y + 4.8);
+    let top_r = Pos2::new(center.x + 3.6, center.y - 2.6);
+
+    painter.circle_stroke(top_l, r, stroke);
+    painter.circle_stroke(bot_l, r, stroke);
+    painter.circle_stroke(top_r, r, stroke);
+
+    painter.line_segment(
+        [
+            Pos2::new(top_l.x, top_l.y + r),
+            Pos2::new(bot_l.x, bot_l.y - r),
+        ],
+        stroke,
+    );
+
+    let pts = [
+        Pos2::new(top_r.x, top_r.y + r),
+        Pos2::new(top_r.x, center.y + 1.4),
+        Pos2::new(center.x + 1.2, center.y + 3.2),
+        Pos2::new(bot_l.x + r * 0.7, bot_l.y - r * 0.7),
+    ];
+    for seg in pts.windows(2) {
+        painter.line_segment([seg[0], seg[1]], stroke);
+    }
+}
+
 pub fn draw_swap_arrows_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.5_f32, color);
     let l = center.x - 6.5;
