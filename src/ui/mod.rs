@@ -1,0 +1,442 @@
+mod console;
+mod core_library;
+mod dialogs;
+mod icons;
+mod presets_modal;
+mod ripple;
+mod server_modal;
+mod sidebar;
+mod theme;
+mod widgets;
+
+use crate::config::{
+    detect_server_core_info_for_config, total_system_ram_mb, AppConfig, CoreInfo, ServerConfig,
+    ServerCore,
+};
+use crate::cores::{catalog_entry, CoreKind};
+use crate::server::{ServerManager, ServerStatus};
+use console::ConsoleGalleyCache;
+use core_library::{load_core_logo_texture, CoreLibraryModal, CoreLibraryOutcome};
+use dialogs::{CoreInfoModal, DeleteConfirmModal};
+use eframe::egui::{self, Color32, Frame, Margin, Rounding, Sense, TextureHandle, Vec2};
+use presets_modal::PresetsModalState;
+use ripple::prune_ripples;
+use server_modal::ServerModalDraft;
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use theme::{
+    apply_theme, ease_out_cubic, lerp_f32, load_texture_from_path, modal_fade_alpha, BG_PURE_BLACK,
+};
+
+const SIDEBAR_ANIM_DURATION: f32 = 0.26;
+const SIDEBAR_COLLAPSED_W: f32 = 50.0;
+
+pub struct LocalyApp {
+    config: AppConfig,
+    manager: ServerManager,
+    system_ram_mb: u32,
+    command_input: String,
+    command_history: HashMap<String, Vec<String>>,
+    history_index: Option<usize>,
+    server_modal: Option<ServerModalDraft>,
+    presets_modal: Option<PresetsModalState>,
+    core_info_modal: Option<CoreInfoModal>,
+    core_library_modal: Option<CoreLibraryModal>,
+    java_missing_modal: Option<f64>,
+    delete_confirm_modal: Option<DeleteConfirmModal>,
+    modal_backdrop_start: Option<f64>,
+    banner_cache: HashMap<String, Option<(TextureHandle, f32)>>,
+    core_cache: HashMap<String, CoreInfo>,
+    core_icon_cache: HashMap<ServerCore, Option<TextureHandle>>,
+    console_cache: ConsoleGalleyCache,
+    sidebar_collapsed: bool,
+    sidebar_open_val: f32,
+    sidebar_anim_from: f32,
+    sidebar_anim_to: f32,
+    sidebar_anim_start: f64,
+    console_scroll_y: f32,
+    console_stick_bottom: bool,
+    console_plugin_colors: bool,
+    last_log_version: u64,
+    last_selected_id: Option<String>,
+    intro_start: Option<f64>,
+    intro_done: bool,
+    style_initialized: bool,
+}
+
+impl LocalyApp {
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        let config = AppConfig::load();
+        let system_ram_mb = total_system_ram_mb();
+        let mut manager = ServerManager::new();
+        for srv in &config.servers {
+            let _ = manager.runtime_for(srv);
+        }
+        Self {
+            config,
+            manager,
+            system_ram_mb,
+            command_input: String::new(),
+            command_history: HashMap::new(),
+            history_index: None,
+            server_modal: None,
+            presets_modal: None,
+            core_info_modal: None,
+            core_library_modal: None,
+            java_missing_modal: None,
+            delete_confirm_modal: None,
+            modal_backdrop_start: None,
+            banner_cache: HashMap::new(),
+            core_cache: HashMap::new(),
+            core_icon_cache: HashMap::new(),
+            console_cache: ConsoleGalleyCache::default(),
+            sidebar_collapsed: false,
+            sidebar_open_val: 1.0,
+            sidebar_anim_from: 1.0,
+            sidebar_anim_to: 1.0,
+            sidebar_anim_start: 0.0,
+            console_scroll_y: 0.0,
+            console_stick_bottom: true,
+            console_plugin_colors: false,
+            last_log_version: 0,
+            last_selected_id: None,
+            intro_start: None,
+            intro_done: false,
+            style_initialized: false,
+        }
+    }
+
+    fn has_active_modal(&self) -> bool {
+        self.server_modal.is_some()
+            || self.presets_modal.is_some()
+            || self.core_info_modal.is_some()
+            || self.core_library_modal.is_some()
+            || self.java_missing_modal.is_some()
+            || self.delete_confirm_modal.is_some()
+    }
+
+    fn set_sidebar_collapsed(&mut self, collapsed: bool, ctx: &egui::Context) {
+        if self.sidebar_collapsed == collapsed {
+            return;
+        }
+        self.sidebar_collapsed = collapsed;
+        self.sidebar_anim_from = self.sidebar_open_val;
+        self.sidebar_anim_to = if collapsed { 0.0 } else { 1.0 };
+        self.sidebar_anim_start = ctx.input(|i| i.time);
+        ctx.request_repaint();
+    }
+
+    fn update_sidebar_anim(&mut self, ctx: &egui::Context) -> f32 {
+        if (self.sidebar_open_val - self.sidebar_anim_to).abs() < 0.0005 {
+            self.sidebar_open_val = self.sidebar_anim_to;
+            return self.sidebar_open_val;
+        }
+        let now = ctx.input(|i| i.time);
+        let elapsed = ((now - self.sidebar_anim_start) as f32).max(0.0);
+        let raw_t = (elapsed / SIDEBAR_ANIM_DURATION).clamp(0.0, 1.0);
+        self.sidebar_open_val = lerp_f32(
+            self.sidebar_anim_from,
+            self.sidebar_anim_to,
+            ease_out_cubic(raw_t),
+        );
+        if raw_t < 1.0 {
+            ctx.request_repaint();
+        } else {
+            self.sidebar_open_val = self.sidebar_anim_to;
+        }
+        self.sidebar_open_val
+    }
+
+    fn selected_server(&self) -> Option<&ServerConfig> {
+        let id = self.config.selected_id.as_deref()?;
+        self.config.servers.iter().find(|s| s.id == id)
+    }
+
+    fn get_or_load_banner(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+    ) -> Option<(TextureHandle, f32)> {
+        if let Some(cached) = self.banner_cache.get(path) {
+            return cached.clone();
+        }
+        let loaded = load_texture_from_path(ctx, Path::new(path));
+        self.banner_cache.insert(path.to_string(), loaded.clone());
+        loaded
+    }
+
+    fn get_or_load_core_icon_tex(
+        &mut self,
+        ctx: &egui::Context,
+        core: ServerCore,
+    ) -> Option<TextureHandle> {
+        if let Some(cached) = self.core_icon_cache.get(&core) {
+            return cached.clone();
+        }
+        let kind_opt = match core {
+            ServerCore::Folia => Some(CoreKind::Folia),
+            ServerCore::Leaf => Some(CoreKind::Leaf),
+            ServerCore::CanvasMC => Some(CoreKind::CanvasMC),
+            ServerCore::Pufferfish => Some(CoreKind::Pufferfish),
+            ServerCore::DivineMC => Some(CoreKind::DivineMC),
+            ServerCore::PumpkinMC => Some(CoreKind::PumpkinMC),
+            ServerCore::Minestom => Some(CoreKind::Minestom),
+            ServerCore::Quilt => Some(CoreKind::Quilt),
+            ServerCore::NeoForge => Some(CoreKind::NeoForge),
+            _ => None,
+        };
+        let loaded = kind_opt.and_then(|k| load_core_logo_texture(ctx, catalog_entry(k)));
+        self.core_icon_cache.insert(core, loaded.clone());
+        loaded
+    }
+
+    fn get_or_detect_core_info(&mut self, cfg: &ServerConfig) -> CoreInfo {
+        if let Some(info) = self.core_cache.get(&cfg.id) {
+            return info.clone();
+        }
+        let info = detect_server_core_info_for_config(cfg);
+        self.core_cache.insert(cfg.id.clone(), info.clone());
+        info
+    }
+
+    fn is_folder_already_imported(&self, folder: &Path, ignore_server_id: Option<&str>) -> bool {
+        self.config.servers.iter().any(|s| {
+            if ignore_server_id == Some(s.id.as_str()) {
+                return false;
+            }
+            paths_match(Path::new(&s.folder), folder)
+        })
+    }
+
+    fn start_new_server_flow(&mut self, ctx: &egui::Context) {
+        if let Some(parent_dir) = rfd::FileDialog::new()
+            .set_title("Выберите папку для создания сервера")
+            .pick_folder()
+        {
+            let now = ctx.input(|i| i.time);
+            self.server_modal = Some(ServerModalDraft::for_create_new(
+                parent_dir,
+                self.system_ram_mb,
+                now,
+            ));
+            ctx.request_repaint();
+        }
+    }
+
+    fn start_create_server_flow(&mut self, ctx: &egui::Context) {
+        if let Some(folder_path) = rfd::FileDialog::new()
+            .set_title("Выберите папку сервера Minecraft")
+            .pick_folder()
+        {
+            if self.is_folder_already_imported(&folder_path, None) {
+                return;
+            }
+            let now = ctx.input(|i| i.time);
+            self.server_modal = Some(ServerModalDraft::for_new_folder(
+                &folder_path,
+                self.system_ram_mb,
+                now,
+            ));
+        }
+    }
+
+    fn open_server_editor(&mut self, server_id: &str, ctx: &egui::Context) {
+        let Some(cfg) = self
+            .config
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.server_modal = Some(ServerModalDraft::from_existing(
+            &cfg,
+            &self.config.presets,
+            self.system_ram_mb,
+            ctx,
+        ));
+    }
+
+    fn delete_server(&mut self, server_id: &str) {
+        self.manager.remove_server(server_id);
+        self.core_cache.remove(server_id);
+        self.config.servers.retain(|s| s.id != server_id);
+        if self.config.selected_id.as_deref() == Some(server_id) {
+            self.config.selected_id = self.config.servers.first().map(|s| s.id.clone());
+        }
+        self.config.save();
+    }
+}
+
+impl eframe::App for LocalyApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.style_initialized {
+            self.style_initialized = true;
+            apply_theme(ctx);
+        }
+        prune_ripples(ctx);
+
+        self.manager.tick_slp(&self.config.servers, ctx.clone());
+
+        let any_active = self.config.servers.iter().any(|s| {
+            self.manager
+                .get_runtime(&s.id)
+                .and_then(|rt| rt.lock().ok().map(|r| r.status != ServerStatus::Stopped))
+                .unwrap_or(false)
+        });
+        if any_active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+
+        let open_t = self.update_sidebar_anim(ctx);
+        let can_auto_type = !self.has_active_modal() && self.intro_done;
+
+        egui::CentralPanel::default()
+            .frame(
+                Frame::none()
+                    .fill(BG_PURE_BLACK)
+                    .inner_margin(Margin::same(12.0)),
+            )
+            .show(ctx, |ui| {
+                let total = ui.available_size();
+                let gap = 10.0;
+                let expanded_w = (total.x * 0.285).clamp(225.0, 310.0).round();
+                let sidebar_w = lerp_f32(SIDEBAR_COLLAPSED_W, expanded_w, open_t).round();
+                let main_w = (total.x - sidebar_w - gap).max(320.0).floor();
+                let target_sidebar_w = if self.sidebar_collapsed {
+                    SIDEBAR_COLLAPSED_W
+                } else {
+                    expanded_w
+                };
+                let target_main_w = (total.x - target_sidebar_w - gap).max(320.0).floor();
+                let target_console_w = (target_main_w - 28.0 - 10.0 - 8.0).max(80.0).floor();
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
+                    self.draw_sidebar(ui, ctx, sidebar_w, expanded_w, open_t, total.y);
+                    self.draw_main_panel(
+                        ui,
+                        ctx,
+                        main_w,
+                        total.y,
+                        target_console_w,
+                        can_auto_type,
+                    );
+                });
+            });
+
+        if self.has_active_modal() {
+            let start = *self
+                .modal_backdrop_start
+                .get_or_insert_with(|| ctx.input(|i| i.time));
+            let bd_alpha = modal_fade_alpha(ctx, start);
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("unified_modal_backdrop"))
+                .fixed_pos(screen.min)
+                .order(egui::Order::Middle)
+                .show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                    ui.painter().rect_filled(
+                        rect,
+                        Rounding::ZERO,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, (212.0 * bd_alpha) as u8),
+                    );
+                });
+        } else {
+            self.modal_backdrop_start = None;
+        }
+
+        if self.delete_confirm_modal.is_some() {
+            self.draw_delete_confirm_modal(ctx);
+        } else if self.java_missing_modal.is_some() {
+            self.draw_java_missing_modal(ctx);
+        } else if let Some(mut lib) = self.core_library_modal.take() {
+            match lib.show(ctx) {
+                CoreLibraryOutcome::KeepOpen => {
+                    self.core_library_modal = Some(lib);
+                }
+                CoreLibraryOutcome::BackToCaller => {
+                    let now = ctx.input(|i| i.time);
+                    if let Some(ref mut srv_draft) = self.server_modal {
+                        srv_draft.fade_start = now - 0.045;
+                    } else if let Some(ref mut ci) = self.core_info_modal {
+                        ci.fade_start = now - 0.045;
+                    }
+                    ctx.request_repaint();
+                }
+                CoreLibraryOutcome::InstalledJar {
+                    server_id,
+                    jar_name,
+                    core_name,
+                    version,
+                    build,
+                } => {
+                    let mut updated_cfg = None;
+                    if let Some(srv) = self.config.servers.iter_mut().find(|s| s.id == server_id) {
+                        srv.launch_file = jar_name;
+                        srv.core_hint = Some(core_name);
+                        srv.core_version_hint = Some(version);
+                        srv.core_build_hint = build;
+                        updated_cfg = Some(srv.clone());
+                    }
+                    self.config.save();
+                    self.core_cache.remove(&server_id);
+                    if let Some(cfg_snap) = updated_cfg {
+                        let fresh = detect_server_core_info_for_config(&cfg_snap);
+                        self.core_cache.insert(server_id.clone(), fresh);
+                    }
+                    self.core_library_modal = Some(lib);
+                }
+                CoreLibraryOutcome::SelectedForNewServer {
+                    kind,
+                    version,
+                    build,
+                    jar_name,
+                    staged_path,
+                } => {
+                    if let Some(ref mut srv_draft) = self.server_modal {
+                        if let Some(ref mut meta) = srv_draft.create_meta {
+                            meta.core_kind = kind;
+                            meta.core_version = version;
+                            meta.core_build = build;
+                            meta.staged_jar_name = Some(jar_name);
+                            meta.staged_file_path = Some(staged_path);
+                            meta.create_error = None;
+                            meta.logo_cache_kind = None;
+                            meta.logo_texture = None;
+                        }
+                        srv_draft.fade_start = ctx.input(|i| i.time) - 0.05;
+                    }
+                    self.draw_server_modal(ctx);
+                    ctx.request_repaint();
+                }
+            }
+        } else if self.core_info_modal.is_some() {
+            self.draw_core_info_modal(ctx);
+        } else if self.presets_modal.is_some() {
+            self.draw_presets_modal(ctx);
+        } else {
+            self.draw_server_modal(ctx);
+        }
+
+        self.draw_intro_splash(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.config.save();
+        self.manager.shutdown_all();
+    }
+}
+
+fn normalize_path_key(p: &Path) -> String {
+    let resolved = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = resolved.to_string_lossy().replace('/', "\\");
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    stripped.trim_end_matches('\\').to_lowercase()
+}
+
+fn paths_match(a: &Path, b: &Path) -> bool {
+    normalize_path_key(a) == normalize_path_key(b)
+}

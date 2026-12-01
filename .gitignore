@@ -1,0 +1,7 @@
+/target
+localy.exe
+localy.json
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
