@@ -4,6 +4,7 @@ mod config;
 mod cores;
 mod server;
 mod ui;
+mod updater;
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, ViewportBuilder};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ const JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regu
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_binary();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("localy beta")

@@ -1,18 +1,48 @@
 use super::core_library::CoreLibraryModal;
 use super::icons::{
-    draw_exclamation_circle_icon, draw_server_core_icon, draw_swap_arrows_icon,
+    draw_exclamation_circle_icon, draw_git_branch_icon, draw_server_core_icon,
+    draw_swap_arrows_icon,
 };
 use super::ripple::handle_ripple;
 use super::theme::{
-    ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha, TEXT_PRIMARY,
+    ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha, ACCENT_DANGER,
+    TEXT_PRIMARY,
 };
 use super::widgets::{draw_light_pill_button, truncate_text};
 use super::LocalyApp;
 use crate::config::CoreInfo;
 use crate::cores::open_url_in_browser;
+use crate::updater::{apply_staged_update_and_relaunch, download_update_binary, UpdateInfo};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Frame, Key, Margin, Pos2, Rect, Rounding, Sense, Vec2,
 };
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+struct UpdateDownloadJob {
+    progress: Arc<Mutex<f32>>,
+    result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    display_progress: f32,
+}
+
+pub struct UpdateModalState {
+    pub info: UpdateInfo,
+    pub fade_start: f64,
+    download: Option<UpdateDownloadJob>,
+    error: Option<String>,
+}
+
+impl UpdateModalState {
+    pub fn new(info: UpdateInfo, now: f64) -> Self {
+        Self {
+            info,
+            fade_start: now,
+            download: None,
+            error: None,
+        }
+    }
+}
 
 pub struct CoreInfoModal {
     pub server_id: String,
@@ -28,6 +58,184 @@ pub struct DeleteConfirmModal {
 }
 
 impl LocalyApp {
+    pub(super) fn draw_update_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.update_modal.take() else {
+            return;
+        };
+
+        let mut start_download = false;
+
+        if let Some(ref mut job) = modal.download {
+            let raw_p = job.progress.lock().map(|p| *p).unwrap_or(0.0);
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+            job.display_progress +=
+                (raw_p - job.display_progress) * (1.0 - (-dt * 12.0_f32).exp());
+            if (raw_p - job.display_progress).abs() > 0.002 {
+                ctx.request_repaint();
+            }
+
+            let finished = job.result.lock().ok().and_then(|mut r| r.take());
+            if let Some(res) = finished {
+                modal.download = None;
+                match res {
+                    Ok(staged_path) => {
+                        self.config.save();
+                        self.manager.shutdown_all();
+                        match apply_staged_update_and_relaunch(&staged_path) {
+                            Ok(()) => std::process::exit(0),
+                            Err(e) => modal.error = Some(e),
+                        }
+                    }
+                    Err(e) => modal.error = Some(e),
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
+        let screen = ctx.screen_rect();
+        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start);
+
+        let card_w = 296.0_f32;
+        let card_h = 114.0_f32;
+        let card_rect = Rect::from_center_size(screen.center(), Vec2::new(card_w, card_h));
+
+        egui::Area::new(egui::Id::new("update_required_modal_card"))
+            .fixed_pos(card_rect.min)
+            .default_size(card_rect.size())
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(fade_alpha);
+                ui.set_min_size(card_rect.size());
+                ui.set_max_size(card_rect.size());
+
+                Frame::none()
+                    .fill(Color32::from_rgb(8, 8, 8))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(Margin::same(16.0))
+                    .show(ui, |ui| {
+                        let inner_w = card_w - 32.0;
+                        let inner_h = card_h - 32.0;
+                        let (content_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(inner_w, inner_h), Sense::hover());
+
+                        let top_y = content_rect.top() + 10.0;
+                        draw_git_branch_icon(
+                            ui.painter(),
+                            Pos2::new(content_rect.left() + 10.0, top_y),
+                            TEXT_PRIMARY,
+                        );
+
+                        let text_x = content_rect.left() + 28.0;
+                        ui.painter().text(
+                            Pos2::new(text_x, top_y),
+                            Align2::LEFT_CENTER,
+                            "Доступна новая версия",
+                            font_inter(14.5),
+                            TEXT_PRIMARY,
+                        );
+
+                        let ver_font = font_inter(13.0);
+                        let ver_str = truncate_text(
+                            ui,
+                            &modal.info.tag,
+                            &ver_font,
+                            (inner_w - 30.0).max(80.0),
+                        );
+                        ui.painter().text(
+                            Pos2::new(text_x, content_rect.top() + 29.0),
+                            Align2::LEFT_CENTER,
+                            ver_str,
+                            ver_font,
+                            Color32::from_rgb(190, 190, 190),
+                        );
+
+                        if let Some(ref err) = modal.error {
+                            let err_font = font_inter(10.5);
+                            let err_str = truncate_text(
+                                ui,
+                                err,
+                                &err_font,
+                                (inner_w - 30.0).max(80.0),
+                            );
+                            ui.painter().text(
+                                Pos2::new(text_x, content_rect.top() + 47.0),
+                                Align2::LEFT_CENTER,
+                                err_str,
+                                err_font,
+                                ACCENT_DANGER,
+                            );
+                        }
+
+                        let btn_w = 88.0_f32;
+                        let btn_h = 24.0_f32;
+                        let btn_rect = Rect::from_min_size(
+                            Pos2::new(content_rect.right() - btn_w, content_rect.bottom() - btn_h),
+                            Vec2::new(btn_w, btn_h),
+                        );
+
+                        if let Some(ref job) = modal.download {
+                            ui.painter().rect_filled(
+                                btn_rect,
+                                Rounding::same(6.0),
+                                Color32::from_rgb(21, 21, 21),
+                            );
+                            let fill_w = btn_rect.width() * job.display_progress.clamp(0.0, 1.0);
+                            if fill_w > 0.5 {
+                                let clip = Rect::from_min_size(
+                                    btn_rect.min,
+                                    Vec2::new(fill_w, btn_rect.height()),
+                                );
+                                ui.painter().with_clip_rect(clip).rect_filled(
+                                    btn_rect,
+                                    Rounding::same(6.0),
+                                    Color32::from_rgb(240, 240, 240),
+                                );
+                            }
+                        } else if draw_light_pill_button(
+                            ui,
+                            ctx,
+                            btn_rect,
+                            ui.id().with("update_now_btn"),
+                            "обновить",
+                        ) {
+                            start_download = true;
+                        }
+                    });
+            });
+
+        if start_download && modal.download.is_none() {
+            let progress = Arc::new(Mutex::new(0.0_f32));
+            let result: Arc<Mutex<Option<Result<PathBuf, String>>>> = Arc::new(Mutex::new(None));
+            let prog_bg = Arc::clone(&progress);
+            let res_bg = Arc::clone(&result);
+            let ctx_bg = ctx.clone();
+            let url = modal.info.download_url.clone();
+
+            thread::spawn(move || {
+                let res = download_update_binary(&url, |p| {
+                    if let Ok(mut g) = prog_bg.lock() {
+                        *g = p;
+                    }
+                    ctx_bg.request_repaint();
+                });
+                if let Ok(mut r) = res_bg.lock() {
+                    *r = Some(res);
+                }
+                ctx_bg.request_repaint();
+            });
+
+            modal.error = None;
+            modal.download = Some(UpdateDownloadJob {
+                progress,
+                result,
+                display_progress: 0.0,
+            });
+        }
+
+        self.update_modal = Some(modal);
+    }
+
     pub(super) fn draw_core_info_modal(&mut self, ctx: &egui::Context) {
         let Some(modal) = self.core_info_modal.take() else {
             return;
