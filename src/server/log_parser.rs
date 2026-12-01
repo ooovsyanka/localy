@@ -77,6 +77,19 @@ pub fn parse_tps_mspt(line: &str) -> Option<(Option<f32>, Option<f32>)> {
     }
 
     let lower = line.to_lowercase();
+    if lower.contains("tick times") {
+        if let Some(colon) = line.rfind(':') {
+            if let Some(mspt) = parse_first_float(&line[colon + 1..]) {
+                let tps = if mspt <= 50.0 {
+                    20.0
+                } else {
+                    (1000.0 / mspt).min(20.0)
+                };
+                return Some((Some(tps), Some(mspt)));
+            }
+        }
+    }
+
     if let Some(idx) = lower.find("mspt") {
         if let Some(mspt) = parse_first_float(&line[idx + 4..]) {
             let tps = if mspt <= 50.0 {

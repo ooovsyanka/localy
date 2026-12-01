@@ -3,9 +3,10 @@ mod log_parser;
 mod slp;
 
 use crate::config::{
-    clamp_ram_args, detect_launch_file, read_server_properties_info, total_system_ram_mb,
-    ServerConfig,
+    clamp_ram_args, detect_launch_file, detect_server_core_info_for_config,
+    read_server_properties_info, total_system_ram_mb, ServerConfig,
 };
+use crate::java::{recommended_java_for_mc_version, resolve_java_executable};
 use eframe::egui;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -21,7 +22,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const MAX_LOG_LINES: usize = 4000;
+const MAX_LOG_LINES: usize = 1500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerStatus {
@@ -41,17 +42,45 @@ pub enum LogLevel {
     System,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JavaIssue {
-    Missing,
-    Outdated { required: Option<u32> },
+    Missing {
+        server_id: Option<String>,
+        recommended: u32,
+    },
+    Outdated {
+        server_id: Option<String>,
+        required: u32,
+    },
+    TooNew {
+        server_id: Option<String>,
+        recommended: u32,
+    },
+}
+
+impl JavaIssue {
+    pub fn target_java_version(&self) -> u32 {
+        match *self {
+            JavaIssue::Missing { recommended, .. } => recommended,
+            JavaIssue::Outdated { required, .. } => required,
+            JavaIssue::TooNew { recommended, .. } => recommended,
+        }
+    }
+
+    pub fn server_id(&self) -> Option<&str> {
+        match self {
+            JavaIssue::Missing { server_id, .. }
+            | JavaIssue::Outdated { server_id, .. }
+            | JavaIssue::TooNew { server_id, .. } => server_id.as_deref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct LogLine {
     pub text: String,
     pub level: LogLevel,
-    pub spans: Vec<(String, Option<[u8; 3]>)>,
+    pub spans: Option<Vec<(String, Option<[u8; 3]>)>>,
 }
 
 pub struct ServerRuntime {
@@ -68,6 +97,7 @@ pub struct ServerRuntime {
     pub pending_auto_fix_lines: Vec<String>,
     pub java_issue: Option<JavaIssue>,
     pub last_slp_check: Instant,
+    pub last_console_tps: Option<Instant>,
     pub slp_in_flight: bool,
     pub log_version: u64,
 }
@@ -76,7 +106,7 @@ impl Default for ServerRuntime {
     fn default() -> Self {
         Self {
             status: ServerStatus::Stopped,
-            logs: VecDeque::with_capacity(512),
+            logs: VecDeque::new(),
             online_players: 0,
             max_players: 20,
             tps: 0.0,
@@ -88,6 +118,7 @@ impl Default for ServerRuntime {
             pending_auto_fix_lines: Vec::new(),
             java_issue: None,
             last_slp_check: Instant::now() - Duration::from_secs(10),
+            last_console_tps: None,
             slp_in_flight: false,
             log_version: 0,
         }
@@ -96,15 +127,14 @@ impl Default for ServerRuntime {
 
 impl ServerRuntime {
     pub fn push_log(&mut self, text: String, level: LogLevel) {
-        let spans = vec![(text.clone(), None)];
-        self.push_log_with_spans(text, level, spans);
+        self.push_log_with_spans(text, level, None);
     }
 
     pub fn push_log_with_spans(
         &mut self,
         text: String,
         level: LogLevel,
-        spans: Vec<(String, Option<[u8; 3]>)>,
+        spans: Option<Vec<(String, Option<[u8; 3]>)>>,
     ) {
         if self.logs.len() >= MAX_LOG_LINES {
             self.logs.pop_front();
@@ -354,8 +384,22 @@ impl ServerManager {
                         if rt.status == ServerStatus::Running {
                             rt.online_players = online;
                             rt.max_players = max;
-                            if rt.mspt <= 0.0 {
-                                rt.mspt = ping_ms.clamp(0.5, 49.9);
+                            let console_fresh = rt
+                                .last_console_tps
+                                .map(|t| t.elapsed() < Duration::from_secs(15))
+                                .unwrap_or(false);
+                            if !console_fresh {
+                                let sample = ping_ms.clamp(0.1, 250.0);
+                                rt.mspt = if rt.mspt <= 0.0 {
+                                    sample
+                                } else {
+                                    rt.mspt * 0.6 + sample * 0.4
+                                };
+                                rt.tps = if rt.mspt > 50.0 {
+                                    (1000.0 / rt.mspt).clamp(0.0, 20.0)
+                                } else {
+                                    20.0
+                                };
                             }
                         }
                     } else if rt.max_players == 0 {
@@ -368,48 +412,64 @@ impl ServerManager {
     }
 
     pub fn shutdown_all(&self) {
-        let mut active_pids = Vec::new();
+        let mut graceful_pids = Vec::new();
+        let mut immediate_pids = Vec::new();
         for rt_arc in self.runtimes.values() {
             if let Ok(mut rt) = rt_arc.lock() {
                 rt.pending_restart = false;
-                if rt.status != ServerStatus::Stopped {
-                    if let Some(ref mut stdin) = rt.stdin {
-                        let _ = stdin.write_all(b"stop\n");
-                        let _ = stdin.flush();
+                match rt.status {
+                    ServerStatus::Stopped => {}
+                    ServerStatus::Starting => {
+                        if let Some(pid) = rt.pid {
+                            immediate_pids.push(pid);
+                        }
                     }
-                    if let Some(pid) = rt.pid {
-                        active_pids.push((Arc::clone(rt_arc), pid));
+                    ServerStatus::Running | ServerStatus::Stopping | ServerStatus::Restarting => {
+                        if let Some(ref mut stdin) = rt.stdin {
+                            let _ = stdin.write_all(b"stop\n");
+                            let _ = stdin.flush();
+                        }
+                        if let Some(pid) = rt.pid {
+                            graceful_pids.push((Arc::clone(rt_arc), pid));
+                        }
                     }
                 }
             }
         }
 
-        if active_pids.is_empty() {
-            return;
+        let mut killers = Vec::new();
+        for pid in immediate_pids {
+            killers.push(thread::spawn(move || force_kill_tree(pid)));
         }
 
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while Instant::now() < deadline {
-            let still_running = active_pids.iter().any(|(rt_arc, _)| {
-                rt_arc
+        if !graceful_pids.is_empty() {
+            let deadline = Instant::now() + Duration::from_millis(900);
+            while Instant::now() < deadline {
+                let still_running = graceful_pids.iter().any(|(rt_arc, _)| {
+                    rt_arc
+                        .lock()
+                        .map(|rt| rt.status != ServerStatus::Stopped)
+                        .unwrap_or(false)
+                });
+                if !still_running {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+
+            for (rt_arc, pid) in graceful_pids {
+                let alive = rt_arc
                     .lock()
                     .map(|rt| rt.status != ServerStatus::Stopped)
-                    .unwrap_or(false)
-            });
-            if !still_running {
-                return;
+                    .unwrap_or(false);
+                if alive {
+                    killers.push(thread::spawn(move || force_kill_tree(pid)));
+                }
             }
-            thread::sleep(Duration::from_millis(120));
         }
 
-        for (rt_arc, pid) in active_pids {
-            let alive = rt_arc
-                .lock()
-                .map(|rt| rt.status != ServerStatus::Stopped)
-                .unwrap_or(false);
-            if alive {
-                force_kill_tree(pid);
-            }
+        for handle in killers {
+            let _ = handle.join();
         }
     }
 }
@@ -471,6 +531,12 @@ fn start_server_with_runtime(
     }
     ctx.request_repaint();
 
+    let mc_version = detect_server_core_info_for_config(&cfg).version;
+    let rec_java = mc_version
+        .as_deref()
+        .map(recommended_java_for_mc_version)
+        .unwrap_or(21);
+
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -479,7 +545,10 @@ fn start_server_with_runtime(
             if let Ok(mut rt) = rt_arc.lock() {
                 rt.status = ServerStatus::Stopped;
                 if is_missing_java {
-                    rt.java_issue = Some(JavaIssue::Missing);
+                    rt.java_issue = Some(JavaIssue::Missing {
+                        server_id: Some(cfg.id.clone()),
+                        recommended: rec_java,
+                    });
                 }
                 rt.push_log(
                     format!(
@@ -507,13 +576,17 @@ fn start_server_with_runtime(
     if let Some(out) = stdout {
         let rt_clone = Arc::clone(&rt_arc);
         let ctx_clone = ctx.clone();
-        thread::spawn(move || read_stream(out, rt_clone, ctx_clone, false));
+        let sid = cfg.id.clone();
+        let ver = mc_version.clone();
+        thread::spawn(move || read_stream(out, rt_clone, ctx_clone, false, sid, ver));
     }
 
     if let Some(err) = stderr {
         let rt_clone = Arc::clone(&rt_arc);
         let ctx_clone = ctx.clone();
-        thread::spawn(move || read_stream(err, rt_clone, ctx_clone, true));
+        let sid = cfg.id.clone();
+        let ver = mc_version.clone();
+        thread::spawn(move || read_stream(err, rt_clone, ctx_clone, true, sid, ver));
     }
 
     let rt_wait = Arc::clone(&rt_arc);
@@ -601,11 +674,7 @@ fn build_launch_command(cfg: &ServerConfig) -> Result<(Command, String), String>
         return Ok((cmd, format!("cmd /C {}", target)));
     }
 
-    let java = if cfg.java_path.trim().is_empty() {
-        "java"
-    } else {
-        cfg.java_path.trim()
-    };
+    let java = resolve_java_executable(&cfg.java_path);
 
     let max_sys_mb = total_system_ram_mb();
     let clamped_extra = clamp_ram_args(&cfg.extra_args, max_sys_mb);
@@ -617,8 +686,8 @@ fn build_launch_command(cfg: &ServerConfig) -> Result<(Command, String), String>
         .iter()
         .any(|t| t.to_lowercase().starts_with("-xmx"));
 
-    let mut cmd = Command::new(java);
-    let mut desc_parts = vec![java.to_string()];
+    let mut cmd = Command::new(&java);
+    let mut desc_parts = vec![java];
 
     if !extra_has_xms && !cfg.min_ram.trim().is_empty() {
         let arg = format!("-Xms{}", normalize_and_clamp_jvm_ram(&cfg.min_ram, max_sys_mb));
@@ -677,6 +746,8 @@ fn read_stream<R: std::io::Read>(
     rt_arc: Arc<Mutex<ServerRuntime>>,
     ctx: egui::Context,
     is_stderr: bool,
+    server_id: String,
+    mc_version: Option<String>,
 ) {
     let mut reader = BufReader::new(stream);
     let mut raw_buf = Vec::with_capacity(256);
@@ -695,6 +766,8 @@ fn read_stream<R: std::io::Read>(
                     continue;
                 }
 
+                let has_colors = spans.iter().any(|(_, c)| c.is_some());
+                let spans_opt = if has_colors { Some(spans) } else { None };
                 let level = log_parser::classify_level(&clean, is_stderr);
 
                 if let Ok(mut rt) = rt_arc.lock() {
@@ -707,15 +780,16 @@ fn read_stream<R: std::io::Read>(
                         if ready {
                             rt.status = ServerStatus::Running;
                             rt.tps = 20.0;
-                            if rt.mspt <= 0.0 {
-                                rt.mspt = 1.8;
-                            }
+                            rt.mspt = 0.0;
+                            rt.last_slp_check = Instant::now() - Duration::from_secs(10);
                         }
                     }
 
                     if rt.java_issue.is_none() && !clean.contains('<') {
-                        if let Some(required) = detect_outdated_java(&clean) {
-                            rt.java_issue = Some(JavaIssue::Outdated { required });
+                        if let Some(issue) =
+                            detect_java_issue(&clean, Some(&server_id), mc_version.as_deref())
+                        {
+                            rt.java_issue = Some(issue);
                         }
                     }
 
@@ -745,6 +819,7 @@ fn read_stream<R: std::io::Read>(
                         if let Some(m) = mspt {
                             rt.mspt = m.max(0.0);
                         }
+                        rt.last_console_tps = Some(Instant::now());
                     }
 
                     if clean.contains("joined the game") && !clean.contains('<') {
@@ -756,7 +831,7 @@ fn read_stream<R: std::io::Read>(
                         rt.max_players = max;
                     }
 
-                    rt.push_log_with_spans(clean, level, spans);
+                    rt.push_log_with_spans(clean, level, spans_opt);
                 }
                 ctx.request_repaint();
             }
@@ -897,8 +972,37 @@ fn try_auto_fix_config_error(folder: &Path, line: &str) -> Option<String> {
     None
 }
 
-fn detect_outdated_java(line: &str) -> Option<Option<u32>> {
+fn detect_java_issue(
+    line: &str,
+    server_id: Option<&str>,
+    mc_version: Option<&str>,
+) -> Option<JavaIssue> {
     let lower = line.to_lowercase();
+    let fallback_rec = mc_version.map(recommended_java_for_mc_version).unwrap_or(21);
+
+    let is_too_new = lower.contains("appclassloader cannot be cast to")
+        || lower.contains("unsupported class file major version")
+        || lower.contains("inaccessibleobjectexception")
+        || (lower.contains("module java.base does not") && lower.contains("opens"))
+        || lower.contains("java version is too new")
+        || lower.contains("you are running an unsupported java version")
+        || lower.contains("not supported on java")
+        || lower.contains("not compatible with java");
+
+    if is_too_new {
+        let rec = if lower.contains("appclassloader cannot be cast to") {
+            8
+        } else if let Some(ver) = mc_version {
+            recommended_java_for_mc_version(ver)
+        } else {
+            17
+        };
+        return Some(JavaIssue::TooNew {
+            server_id: server_id.map(|s| s.to_string()),
+            recommended: rec,
+        });
+    }
+
     let is_outdated = lower.contains("unsupportedclassversionerror")
         || lower.contains("compiled by a more recent version of the java runtime")
         || lower.contains("unsupported major.minor version")
@@ -911,37 +1015,46 @@ fn detect_outdated_java(line: &str) -> Option<Option<u32>> {
         return None;
     }
 
+    let mut required = None;
+
     if let Some(idx) = lower.find("class file version ") {
         let rest = &lower[idx + "class file version ".len()..];
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         if let Ok(cfv) = digits.parse::<u32>() {
             if cfv >= 52 {
-                return Some(Some(cfv - 44));
+                required = Some(cfv - 44);
             }
         }
     }
 
-    if let Some(idx) = lower.find("major.minor version ") {
-        let rest = &lower[idx + "major.minor version ".len()..];
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(cfv) = digits.parse::<u32>() {
-            if cfv >= 52 {
-                return Some(Some(cfv - 44));
+    if required.is_none() {
+        if let Some(idx) = lower.find("major.minor version ") {
+            let rest = &lower[idx + "major.minor version ".len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(cfv) = digits.parse::<u32>() {
+                if cfv >= 52 {
+                    required = Some(cfv - 44);
+                }
             }
         }
     }
 
-    if let Some(idx) = lower.find("java ") {
-        let rest = &lower[idx + "java ".len()..];
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(ver) = digits.parse::<u32>() {
-            if (8..=40).contains(&ver) {
-                return Some(Some(ver));
+    if required.is_none() {
+        if let Some(idx) = lower.find("java ") {
+            let rest = &lower[idx + "java ".len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(ver) = digits.parse::<u32>() {
+                if (8..=40).contains(&ver) {
+                    required = Some(ver);
+                }
             }
         }
     }
 
-    Some(None)
+    Some(JavaIssue::Outdated {
+        server_id: server_id.map(|s| s.to_string()),
+        required: required.unwrap_or(fallback_rec),
+    })
 }
 
 fn force_kill_tree(pid: u32) {
@@ -962,13 +1075,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_outdated_java_from_stderr() {
-        let line = "Exception in thread \"main\" java.lang.UnsupportedClassVersionError: net/minecraft/bundler/Main has been compiled by a more recent version of the Java Runtime (class file version 69.0), this version of the Java Runtime only recognizes class file versions up to 52.0";
-        assert_eq!(detect_outdated_java(line), Some(Some(25)));
+    fn detects_java_issues_from_stderr() {
+        let outdated = "Exception in thread \"main\" java.lang.UnsupportedClassVersionError: net/minecraft/bundler/Main has been compiled by a more recent version of the Java Runtime (class file version 69.0), this version of the Java Runtime only recognizes class file versions up to 52.0";
         assert_eq!(
-            detect_outdated_java("Paper requires Java 21 or above"),
-            Some(Some(21))
+            detect_java_issue(outdated, None, Some("26.3")),
+            Some(JavaIssue::Outdated {
+                server_id: None,
+                required: 25
+            })
         );
-        assert_eq!(detect_outdated_java("[INFO]: Done (2.3s)!"), None);
+        assert_eq!(
+            detect_java_issue("Paper requires Java 21 or above", None, None),
+            Some(JavaIssue::Outdated {
+                server_id: None,
+                required: 21
+            })
+        );
+        let too_new = "java.lang.ClassCastException: class jdk.internal.loader.ClassLoaders$AppClassLoader cannot be cast to class java.net.URLClassLoader";
+        assert_eq!(
+            detect_java_issue(too_new, None, Some("1.12.2")),
+            Some(JavaIssue::TooNew {
+                server_id: None,
+                recommended: 8
+            })
+        );
+        let asm_too_new = "java.lang.IllegalArgumentException: Unsupported class file major version 69";
+        assert_eq!(
+            detect_java_issue(asm_too_new, None, Some("1.20.4")),
+            Some(JavaIssue::TooNew {
+                server_id: None,
+                recommended: 17
+            })
+        );
+        assert_eq!(detect_java_issue("[INFO]: Done (2.3s)!", None, None), None);
     }
 }

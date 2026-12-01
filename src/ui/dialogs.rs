@@ -8,10 +8,12 @@ use super::theme::{
     ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha, ACCENT_DANGER,
     TEXT_PRIMARY,
 };
-use super::widgets::{draw_light_pill_button, truncate_text};
+use super::widgets::{
+    draw_light_pill_button, eval_progress_close_anim, paint_progress_finish_pill, truncate_text,
+};
 use super::LocalyApp;
 use crate::config::CoreInfo;
-use crate::cores::open_url_in_browser;
+use crate::java::download_java_runtime;
 use crate::server::JavaIssue;
 use crate::updater::{apply_staged_update_and_relaunch, download_update_binary, UpdateInfo};
 use eframe::egui::{
@@ -21,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-struct UpdateDownloadJob {
+struct PathDownloadJob {
     progress: Arc<Mutex<f32>>,
     result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     display_progress: f32,
@@ -30,7 +32,9 @@ struct UpdateDownloadJob {
 pub struct UpdateModalState {
     pub info: UpdateInfo,
     pub fade_start: f64,
-    download: Option<UpdateDownloadJob>,
+    download: Option<PathDownloadJob>,
+    done_start: Option<f64>,
+    staged_path: Option<PathBuf>,
     error: Option<String>,
 }
 
@@ -40,6 +44,8 @@ impl UpdateModalState {
             info,
             fade_start: now,
             download: None,
+            done_start: None,
+            staged_path: None,
             error: None,
         }
     }
@@ -52,10 +58,24 @@ pub struct CoreInfoModal {
     pub fade_start: f64,
 }
 
-#[derive(Clone, Copy)]
 pub struct JavaModalState {
     pub issue: JavaIssue,
     pub fade_start: f64,
+    download: Option<PathDownloadJob>,
+    done_start: Option<f64>,
+    error: Option<String>,
+}
+
+impl JavaModalState {
+    pub fn new(issue: JavaIssue, now: f64) -> Self {
+        Self {
+            issue,
+            fade_start: now,
+            download: None,
+            done_start: None,
+            error: None,
+        }
+    }
 }
 
 pub struct DeleteConfirmModal {
@@ -86,12 +106,9 @@ impl LocalyApp {
                 modal.download = None;
                 match res {
                     Ok(staged_path) => {
-                        self.config.save();
-                        self.manager.shutdown_all();
-                        match apply_staged_update_and_relaunch(&staged_path) {
-                            Ok(()) => std::process::exit(0),
-                            Err(e) => modal.error = Some(e),
-                        }
+                        modal.staged_path = Some(staged_path);
+                        modal.done_start = Some(ctx.input(|i| i.time));
+                        ctx.request_repaint();
                     }
                     Err(e) => modal.error = Some(e),
                 }
@@ -100,8 +117,28 @@ impl LocalyApp {
             }
         }
 
+        let finish_anim = modal
+            .done_start
+            .map(|t0| eval_progress_close_anim(ctx, t0));
+        if let Some(anim) = finish_anim {
+            if anim.finished {
+                if let Some(staged_path) = modal.staged_path.take() {
+                    self.config.save();
+                    self.manager.shutdown_all();
+                    match apply_staged_update_and_relaunch(&staged_path) {
+                        Ok(()) => std::process::exit(0),
+                        Err(e) => {
+                            modal.done_start = None;
+                            modal.error = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+
         let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start);
+        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start)
+            * finish_anim.map(|a| a.window_alpha).unwrap_or(1.0);
 
         let card_w = 296.0_f32;
         let card_h = 114.0_f32;
@@ -181,7 +218,9 @@ impl LocalyApp {
                             Vec2::new(btn_w, btn_h),
                         );
 
-                        if let Some(ref job) = modal.download {
+                        if let Some(anim) = finish_anim {
+                            paint_progress_finish_pill(ui.painter(), btn_rect, 6.0, anim);
+                        } else if let Some(ref job) = modal.download {
                             ui.painter().rect_filled(
                                 btn_rect,
                                 Rounding::same(6.0),
@@ -211,7 +250,7 @@ impl LocalyApp {
                     });
             });
 
-        if start_download && modal.download.is_none() {
+        if start_download && modal.download.is_none() && modal.done_start.is_none() {
             let progress = Arc::new(Mutex::new(0.0_f32));
             let result: Arc<Mutex<Option<Result<PathBuf, String>>>> = Arc::new(Mutex::new(None));
             let prog_bg = Arc::clone(&progress);
@@ -233,7 +272,7 @@ impl LocalyApp {
             });
 
             modal.error = None;
-            modal.download = Some(UpdateDownloadJob {
+            modal.download = Some(PathDownloadJob {
                 progress,
                 result,
                 display_progress: 0.0,
@@ -382,36 +421,86 @@ impl LocalyApp {
     }
 
     pub(super) fn draw_java_modal(&mut self, ctx: &egui::Context) {
-        let Some(modal) = self.java_modal else {
+        let Some(mut modal) = self.java_modal.take() else {
             return;
         };
 
         let mut close_modal = false;
-        let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start);
+        let mut start_download = false;
 
-        let card_w = 324.0_f32;
-        let card_h = 114.0_f32;
+        if let Some(ref mut job) = modal.download {
+            let raw_p = job.progress.lock().map(|p| *p).unwrap_or(0.0);
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+            job.display_progress +=
+                (raw_p - job.display_progress) * (1.0 - (-dt * 12.0_f32).exp());
+            if (raw_p - job.display_progress).abs() > 0.002 {
+                ctx.request_repaint();
+            }
+
+            let finished = job.result.lock().ok().and_then(|mut r| r.take());
+            if let Some(res) = finished {
+                modal.download = None;
+                match res {
+                    Ok(java_exe) => {
+                        let java_str = java_exe.to_string_lossy().to_string();
+                        if let Some(sid) = modal.issue.server_id() {
+                            if let Some(srv) = self.config.servers.iter_mut().find(|s| s.id == sid)
+                            {
+                                srv.java_path = java_str.clone();
+                            }
+                            self.config.save();
+                        }
+                        if let Some(ref mut draft) = self.server_modal {
+                            draft.java_path_override = Some(java_str);
+                        }
+                        modal.error = None;
+                        modal.done_start = Some(ctx.input(|i| i.time));
+                        ctx.request_repaint();
+                    }
+                    Err(e) => modal.error = Some(e),
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
+        let finish_anim = modal
+            .done_start
+            .map(|t0| eval_progress_close_anim(ctx, t0));
+        if let Some(anim) = finish_anim {
+            if anim.finished {
+                if let Some(ref mut draft) = self.server_modal {
+                    draft.fade_start = ctx.input(|i| i.time) - 0.045;
+                }
+                ctx.request_repaint();
+                return;
+            }
+        }
+
+        let is_busy = modal.download.is_some() || modal.done_start.is_some();
+        let screen = ctx.screen_rect();
+        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start)
+            * finish_anim.map(|a| a.window_alpha).unwrap_or(1.0);
+
+        let card_w = 342.0_f32;
+        let card_h = 118.0_f32;
         let card_rect = Rect::from_center_size(screen.center(), Vec2::new(card_w, card_h));
 
-        let (title, subtitle, dl_url) = match modal.issue {
-            JavaIssue::Missing => (
+        let (title, subtitle, action_label) = match modal.issue {
+            JavaIssue::Missing { recommended, .. } => (
                 "У вас не установлена Java",
-                None,
-                "https://adoptium.net/temurin/releases/?os=windows&arch=x64".to_string(),
+                format!("Установить Java {}", recommended),
+                "скачать",
             ),
-            JavaIssue::Outdated { required } => (
+            JavaIssue::Outdated { required, .. } => (
                 "У вас устаревшая Java",
-                required.map(|v| format!("Требуется Java {} или новее", v)),
-                match required {
-                    Some(v) => format!(
-                        "https://adoptium.net/temurin/releases/?version={}&os=windows&arch=x64",
-                        v
-                    ),
-                    None => {
-                        "https://adoptium.net/temurin/releases/?os=windows&arch=x64".to_string()
-                    }
-                },
+                format!("Требуется Java {} или новее", required),
+                "скачать",
+            ),
+            JavaIssue::TooNew { recommended, .. } => (
+                "Слишком новая версия Java",
+                format!("Замените на Java {} для этой версии", recommended),
+                "заменить",
             ),
         };
 
@@ -434,32 +523,48 @@ impl LocalyApp {
                         let (content_rect, _) =
                             ui.allocate_exact_size(Vec2::new(inner_w, inner_h), Sense::hover());
 
-                        let top_y = content_rect.top() + 12.0;
+                        let top_y = content_rect.top() + 10.0;
                         draw_exclamation_circle_icon(
                             ui.painter(),
                             Pos2::new(content_rect.left() + 10.0, top_y),
                             TEXT_PRIMARY,
                         );
+                        let text_x = content_rect.left() + 28.0;
                         ui.painter().text(
-                            Pos2::new(content_rect.left() + 28.0, top_y),
+                            Pos2::new(text_x, top_y),
                             Align2::LEFT_CENTER,
                             title,
                             font_inter(14.5),
                             TEXT_PRIMARY,
                         );
-                        if let Some(ref sub) = subtitle {
+                        ui.painter().text(
+                            Pos2::new(text_x, top_y + 19.0),
+                            Align2::LEFT_CENTER,
+                            subtitle,
+                            font_inter(12.5),
+                            Color32::from_rgb(175, 175, 175),
+                        );
+
+                        if let Some(ref err) = modal.error {
+                            let err_font = font_inter(10.5);
+                            let err_str = truncate_text(
+                                ui,
+                                err,
+                                &err_font,
+                                (inner_w - 30.0).max(80.0),
+                            );
                             ui.painter().text(
-                                Pos2::new(content_rect.left() + 28.0, top_y + 19.0),
+                                Pos2::new(text_x, top_y + 36.0),
                                 Align2::LEFT_CENTER,
-                                sub,
-                                font_inter(12.5),
-                                Color32::from_rgb(175, 175, 175),
+                                err_str,
+                                err_font,
+                                ACCENT_DANGER,
                             );
                         }
 
                         let btn_h = 24.0_f32;
                         let ok_w = 50.0_f32;
-                        let dl_w = 76.0_f32;
+                        let dl_w = 82.0_f32;
                         let ok_rect = Rect::from_min_size(
                             Pos2::new(content_rect.right() - ok_w, content_rect.bottom() - btn_h),
                             Vec2::new(ok_w, btn_h),
@@ -469,37 +574,90 @@ impl LocalyApp {
                             Vec2::new(dl_w, btn_h),
                         );
 
-                        if draw_light_pill_button(
+                        if let Some(anim) = finish_anim {
+                            paint_progress_finish_pill(ui.painter(), dl_rect, 6.0, anim);
+                        } else if let Some(ref job) = modal.download {
+                            ui.painter().rect_filled(
+                                dl_rect,
+                                Rounding::same(6.0),
+                                Color32::from_rgb(21, 21, 21),
+                            );
+                            let fill_w = dl_rect.width() * job.display_progress.clamp(0.0, 1.0);
+                            if fill_w > 0.5 {
+                                let clip = Rect::from_min_size(
+                                    dl_rect.min,
+                                    Vec2::new(fill_w, dl_rect.height()),
+                                );
+                                ui.painter().with_clip_rect(clip).rect_filled(
+                                    dl_rect,
+                                    Rounding::same(6.0),
+                                    Color32::from_rgb(240, 240, 240),
+                                );
+                            }
+                        } else if draw_light_pill_button(
                             ui,
                             ctx,
                             dl_rect,
                             ui.id().with("java_err_download_btn"),
-                            "скачать",
+                            action_label,
                         ) {
-                            open_url_in_browser(&dl_url);
+                            start_download = true;
                         }
-                        if draw_light_pill_button(
-                            ui,
-                            ctx,
-                            ok_rect,
-                            ui.id().with("java_err_ok_btn"),
-                            "ок",
-                        ) {
+
+                        if !is_busy
+                            && draw_light_pill_button(
+                                ui,
+                                ctx,
+                                ok_rect,
+                                ui.id().with("java_err_ok_btn"),
+                                "ок",
+                            )
+                        {
                             close_modal = true;
                         }
                     });
             });
 
-        if ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+        if start_download && !is_busy {
+            let progress = Arc::new(Mutex::new(0.0_f32));
+            let result: Arc<Mutex<Option<Result<PathBuf, String>>>> = Arc::new(Mutex::new(None));
+            let prog_bg = Arc::clone(&progress);
+            let res_bg = Arc::clone(&result);
+            let ctx_bg = ctx.clone();
+            let target_ver = modal.issue.target_java_version();
+
+            thread::spawn(move || {
+                let res = download_java_runtime(target_ver, |p| {
+                    if let Ok(mut g) = prog_bg.lock() {
+                        *g = p;
+                    }
+                    ctx_bg.request_repaint();
+                });
+                if let Ok(mut r) = res_bg.lock() {
+                    *r = Some(res);
+                }
+                ctx_bg.request_repaint();
+            });
+
+            modal.error = None;
+            modal.download = Some(PathDownloadJob {
+                progress,
+                result,
+                display_progress: 0.0,
+            });
+        }
+
+        if !is_busy && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
             close_modal = true;
         }
 
         if close_modal {
-            self.java_modal = None;
             if let Some(ref mut draft) = self.server_modal {
                 draft.fade_start = ctx.input(|i| i.time) - 0.045;
             }
             ctx.request_repaint();
+        } else {
+            self.java_modal = Some(modal);
         }
     }
 
@@ -617,6 +775,7 @@ impl LocalyApp {
 
         if elapsed >= INTRO_TOTAL {
             self.intro_done = true;
+            ctx.request_repaint();
             return;
         }
 

@@ -90,18 +90,26 @@ pub fn cover_crop_uv(box_size: Vec2, img_aspect: f32) -> Rect {
 pub fn load_texture_from_path(ctx: &egui::Context, path: &Path) -> Option<(TextureHandle, f32)> {
     let bytes = fs::read(path).ok()?;
     let dyn_img = image::load_from_memory(&bytes).ok()?;
-    let rgba = dyn_img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 {
+    let orig_w = dyn_img.width();
+    let orig_h = dyn_img.height();
+    if orig_w == 0 || orig_h == 0 {
         return None;
     }
+    let aspect = orig_w as f32 / orig_h as f32;
+    let resized = if orig_w > 1200 || orig_h > 480 {
+        dyn_img.resize(1200, 480, image::imageops::FilterType::Triangle)
+    } else {
+        dyn_img
+    };
+    let rgba = resized.to_rgba8();
+    let (w, h) = rgba.dimensions();
     let color_image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
     let handle = ctx.load_texture(
         format!("srv_banner_{}", path.to_string_lossy()),
         color_image,
         TextureOptions::LINEAR,
     );
-    Some((handle, w as f32 / h as f32))
+    Some((handle, aspect))
 }
 
 pub fn apply_theme(ctx: &egui::Context) {

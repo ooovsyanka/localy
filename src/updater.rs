@@ -6,6 +6,7 @@ use std::process::Command;
 
 pub const APP_VERSION: &str = "v1.2-beta";
 const RELEASES_API_URL: &str = "https://api.github.com/repos/ooovsyanka/localy/releases?per_page=5";
+const RELEASES_ATOM_URL: &str = "https://github.com/ooovsyanka/localy/releases.atom";
 
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
@@ -27,6 +28,17 @@ pub fn cleanup_old_binary() {
 }
 
 pub fn check_for_update() -> Option<UpdateInfo> {
+    check_for_update_against(APP_VERSION)
+}
+
+pub fn check_for_update_against(current_version: &str) -> Option<UpdateInfo> {
+    match check_via_releases_atom(current_version) {
+        Ok(res) => res,
+        Err(()) => check_via_github_api(current_version),
+    }
+}
+
+fn check_via_github_api(current_version: &str) -> Option<UpdateInfo> {
     let agent = http_agent().ok()?;
     let val: serde_json::Value = agent
         .get(RELEASES_API_URL)
@@ -46,7 +58,7 @@ pub fn check_for_update() -> Option<UpdateInfo> {
         let Some(tag) = rel.get("tag_name").and_then(|v| v.as_str()) else {
             continue;
         };
-        if !is_newer_version(APP_VERSION, tag) {
+        if !is_newer_version(current_version, tag) {
             continue;
         }
         let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) else {
@@ -88,6 +100,52 @@ pub fn check_for_update() -> Option<UpdateInfo> {
     }
 
     best
+}
+
+fn check_via_releases_atom(current_version: &str) -> Result<Option<UpdateInfo>, ()> {
+    let agent = http_agent().map_err(|_| ())?;
+    let xml = agent
+        .get(RELEASES_ATOM_URL)
+        .call()
+        .map_err(|_| ())?
+        .into_string()
+        .map_err(|_| ())?;
+    if !xml.contains("<feed") {
+        return Err(());
+    }
+
+    let marker = "/ooovsyanka/localy/releases/tag/";
+    let mut best_tag: Option<String> = None;
+    let mut scan = xml.as_str();
+    while let Some(idx) = scan.find(marker) {
+        let tail = &scan[idx + marker.len()..];
+        let end = tail.find('"').unwrap_or(tail.len());
+        let tag = tail[..end].trim();
+        if !tag.is_empty() && is_newer_version(current_version, tag) {
+            let replace = match &best_tag {
+                None => true,
+                Some(prev) => is_newer_version(prev, tag),
+            };
+            if replace {
+                best_tag = Some(tag.to_string());
+            }
+        }
+        scan = &tail[end.max(1)..];
+    }
+
+    let Some(tag) = best_tag else {
+        return Ok(None);
+    };
+    let download_url = format!(
+        "https://github.com/ooovsyanka/localy/releases/download/{}/localy.exe",
+        tag
+    );
+    let head = agent.head(&download_url).call().map_err(|_| ())?;
+    if head.status() == 200 {
+        Ok(Some(UpdateInfo { tag, download_url }))
+    } else {
+        Err(())
+    }
 }
 
 pub fn download_update_binary<F>(url: &str, mut on_progress: F) -> Result<PathBuf, String>
@@ -251,5 +309,17 @@ mod tests {
         assert!(is_newer_version("v1.2-beta", "v2-beta"));
         assert!(is_newer_version("v1-beta", "v1"));
         assert!(!is_newer_version("v2-beta", "v1.9-beta"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_updater_detects_newer_release() {
+        let atom_res = check_via_releases_atom("v1-beta").expect("GitHub Atom check failed");
+        let combined = check_for_update_against("v1-beta");
+        println!("atom={:?}, combined={:?}", atom_res, combined);
+        let info = combined.expect("Combined updater check failed");
+        assert!(atom_res.is_some(), "Expected newer release from Atom");
+        assert!(info.download_url.ends_with(".exe"));
+        assert!(check_for_update_against(&info.tag).is_none());
     }
 }

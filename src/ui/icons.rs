@@ -230,6 +230,42 @@ pub fn draw_eye_icon(painter: &egui::Painter, center: Pos2, hidden: bool, color:
     }
 }
 
+pub fn draw_palette_icon(painter: &egui::Painter, center: Pos2, crossed: bool, color: Color32) {
+    let stroke = Stroke::new(1.3_f32, color);
+    let r = 6.5_f32;
+    const STEPS: usize = 16;
+    let mut pts = Vec::with_capacity(STEPS + 4);
+
+    let a_start = 0.22_f32;
+    let a_end = std::f32::consts::TAU - 0.52_f32;
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let a = a_start + (a_end - a_start) * t;
+        pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
+    }
+    pts.push(Pos2::new(center.x + 2.4, center.y + 1.2));
+    pts.push(Pos2::new(center.x + 1.8, center.y + 3.6));
+    pts.push(pts[0]);
+
+    for seg in pts.windows(2) {
+        painter.line_segment([seg[0], seg[1]], stroke);
+    }
+
+    for (dx, dy) in [(-2.8_f32, -1.6_f32), (-0.4, -3.4), (2.4, -2.0), (-2.2, 1.8)] {
+        painter.circle_filled(Pos2::new(center.x + dx, center.y + dy), 1.05, color);
+    }
+
+    if crossed {
+        painter.line_segment(
+            [
+                Pos2::new(center.x - 6.8, center.y + 6.0),
+                Pos2::new(center.x + 6.8, center.y - 6.0),
+            ],
+            Stroke::new(1.6_f32, color),
+        );
+    }
+}
+
 pub fn draw_copy_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.25_f32, color);
     let front = Rect::from_center_size(

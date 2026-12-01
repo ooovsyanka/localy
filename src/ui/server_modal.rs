@@ -13,8 +13,8 @@ use super::theme::{
     load_texture_from_path, modal_fade_alpha, TEXT_MUTED, TEXT_PRIMARY,
 };
 use super::widgets::{
-    draw_back_pill, draw_banner_picker, paint_ram_block_frame, paint_ram_pair, truncate_text,
-    BannerAction,
+    args_contain_ram, draw_back_pill, draw_banner_picker, eval_progress_close_anim,
+    paint_progress_finish_pill, paint_ram_block_frame, paint_ram_pair, truncate_text, BannerAction,
 };
 use super::LocalyApp;
 use crate::config::{
@@ -22,8 +22,10 @@ use crate::config::{
     ArgPreset, ServerConfig,
 };
 use crate::cores::{
-    catalog_entry, download_default_core_version, is_java_installed, CoreKind, InstalledCoreResult,
+    catalog_entry, download_default_core_version, CoreKind, InstalledCoreResult,
 };
+use crate::java::{has_any_java, recommended_java_for_mc_version};
+use crate::server::JavaIssue;
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, Event, Frame, Key, Layout, Margin, Pos2, Rect,
     RichText, Rounding, ScrollArea, Sense, TextEdit, TextureHandle, Vec2,
@@ -58,6 +60,7 @@ pub struct CreateServerMeta {
     pub staged_jar_name: Option<String>,
     pub staged_file_path: Option<PathBuf>,
     creating_download: Option<CreateServerDownload>,
+    create_done_start: Option<f64>,
     pub create_error: Option<String>,
     editing_name: bool,
     pub logo_cache_kind: Option<CoreKind>,
@@ -126,6 +129,7 @@ pub struct ServerModalDraft {
     properties_text: String,
     properties_exists: bool,
     properties_dirty: bool,
+    pub java_path_override: Option<String>,
     pub fade_start: f64,
 }
 
@@ -166,16 +170,21 @@ impl ServerModalDraft {
             properties_text: props.unwrap_or_default(),
             properties_exists,
             properties_dirty: false,
+            java_path_override: None,
             fade_start: now,
         }
     }
 
-    pub fn for_create_new(parent_dir: PathBuf, system_ram_mb: u32, now: f64) -> Self {
+    pub fn for_create_new(
+        parent_dir: PathBuf,
+        default_name: String,
+        system_ram_mb: u32,
+        now: f64,
+    ) -> Self {
         let sys_gb = (system_ram_mb / 1024).max(1);
         let def_max = 16u32.min(sys_gb);
         let def_min = 8u32.min(def_max);
         let staging_dir = std::env::temp_dir().join(format!("localy_new_{}", Uuid::new_v4()));
-        let default_name = "Новый сервер".to_string();
         let initial_folder = parent_dir.join(&default_name).to_string_lossy().to_string();
 
         Self {
@@ -189,6 +198,7 @@ impl ServerModalDraft {
                 staged_jar_name: None,
                 staged_file_path: None,
                 creating_download: None,
+                create_done_start: None,
                 create_error: None,
                 editing_name: false,
                 logo_cache_kind: None,
@@ -213,6 +223,7 @@ impl ServerModalDraft {
             properties_text: String::new(),
             properties_exists: false,
             properties_dirty: false,
+            java_path_override: None,
             fade_start: now,
         }
     }
@@ -289,6 +300,7 @@ impl ServerModalDraft {
             properties_text: props.unwrap_or_default(),
             properties_exists,
             properties_dirty: false,
+            java_path_override: None,
             fade_start: ctx.input(|i| i.time),
         }
     }
@@ -474,6 +486,7 @@ impl ServerModalDraft {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_ram_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -482,11 +495,13 @@ impl ServerModalDraft {
         ram_row_h: f32,
         grid_gap: f32,
         enabled: bool,
+        ram_lock_t: f32,
         id_prefix: &str,
         surrender_ids: &[egui::Id],
     ) -> Rect {
         let block_w = (inner_w - grid_gap * 3.0) / 4.0;
         let mut custom_block_rect = Rect::NOTHING;
+        let lock_alpha = (178.0 * ram_lock_t.clamp(0.0, 1.0)).round() as u8;
 
         ui.horizontal(|ui| {
             ui.set_width(inner_w);
@@ -521,11 +536,16 @@ impl ServerModalDraft {
                     );
                 }
                 paint_ram_pair(ui, rect, &format!("{}G", min_s), &format!("{}G", max_s));
-                if !fits_system {
+                let dim_alpha = if !fits_system {
+                    lock_alpha.max(130)
+                } else {
+                    lock_alpha
+                };
+                if dim_alpha > 0 {
                     ui.painter().rect_filled(
                         rect,
                         Rounding::same(9.0),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 130),
+                        Color32::from_rgba_unmultiplied(8, 8, 8, dim_alpha),
                     );
                 }
                 if clickable && resp.hovered() {
@@ -572,6 +592,14 @@ impl ServerModalDraft {
                 self.custom_max_unit.display_suffix()
             );
             let (min_hit, max_hit) = paint_ram_pair(ui, rect, &min_display, &max_display);
+
+            if lock_alpha > 0 {
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::same(9.0),
+                    Color32::from_rgba_unmultiplied(8, 8, 8, lock_alpha),
+                );
+            }
 
             if enabled && resp.hovered() {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -1075,13 +1103,23 @@ impl LocalyApp {
 
                                     ui.add_space(gap_after_args);
 
+                                    let ram_locked = args_contain_ram(&draft.extra_args);
+                                    if ram_locked {
+                                        draft.commit_ram_edit();
+                                    }
+                                    let ram_lock_t = ease_out_cubic(ctx.animate_bool_with_time(
+                                        egui::Id::new("edit_srv_ram_lock_anim"),
+                                        ram_locked,
+                                        0.22,
+                                    ));
                                     custom_block_rect = draft.draw_ram_row(
                                         ui,
                                         ctx,
                                         inner_w,
                                         ram_row_h,
                                         grid_gap,
-                                        true,
+                                        !ram_locked,
+                                        ram_lock_t,
                                         "edit_srv",
                                         &[args_id, props_id],
                                     );
@@ -1212,7 +1250,7 @@ impl LocalyApp {
                 });
             });
 
-        if draft.editing_ram != CustomRamEdit::None {
+        if draft.editing_ram != CustomRamEdit::None && !args_contain_ram(&draft.extra_args) {
             draft.handle_custom_ram_keys(ctx, custom_block_rect, &[args_id, props_id]);
         } else if ctx.input(|i| i.key_pressed(Key::Escape))
             && !ctx.memory(|m| m.has_focus(args_id) || m.has_focus(props_id))
@@ -1281,6 +1319,23 @@ impl LocalyApp {
         }
     }
 
+    pub(super) fn next_new_server_name(&self, parent_dir: &Path) -> String {
+        let base = "Новый сервер";
+        let first = parent_dir.join(base);
+        if !first.exists() && !self.is_folder_already_imported(&first, None) {
+            return base.to_string();
+        }
+        let mut suffix = 2u32;
+        loop {
+            let cand = format!("{} {}", base, suffix);
+            let path = parent_dir.join(&cand);
+            if !path.exists() && !self.is_folder_already_imported(&path, None) {
+                return cand;
+            }
+            suffix += 1;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finalize_new_server(
         &mut self,
@@ -1296,9 +1351,11 @@ impl LocalyApp {
         let base_name = CreateServerMeta::sanitized_folder_name(&draft.name);
         let mut target_dir = meta.parent_dir.join(&base_name);
         let mut suffix = 2u32;
-        while self.is_folder_already_imported(&target_dir, None) {
-            target_dir = meta.parent_dir.join(format!("{} ({})", base_name, suffix));
+        let mut collided = false;
+        while target_dir.exists() || self.is_folder_already_imported(&target_dir, None) {
+            target_dir = meta.parent_dir.join(format!("{} {}", base_name, suffix));
             suffix += 1;
+            collided = true;
         }
 
         fs::create_dir_all(&target_dir)
@@ -1318,7 +1375,13 @@ impl LocalyApp {
         let clamped_extra = clamp_ram_args(&draft.extra_args, draft.system_ram_mb);
         let (min_ram, max_ram) = draft.resolved_ram();
 
-        let final_name = if draft.name.trim().is_empty() {
+        let final_name = if collided {
+            target_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&base_name)
+                .to_string()
+        } else if draft.name.trim().is_empty() {
             "Новый сервер".to_string()
         } else {
             draft.name.trim().to_string()
@@ -1329,6 +1392,9 @@ impl LocalyApp {
         srv.max_ram = max_ram;
         srv.extra_args = clamped_extra;
         srv.image_path = draft.image_path.clone();
+        if let Some(ref jp) = draft.java_path_override {
+            srv.java_path = jp.clone();
+        }
         srv.core_hint = Some(core_name.to_string());
         srv.core_version_hint = Some(version.to_string());
         srv.core_build_hint = build;
@@ -1375,7 +1441,11 @@ impl LocalyApp {
                             &installed.version,
                             installed.build,
                         ) {
-                            Ok(()) => return,
+                            Ok(()) => {
+                                meta.create_error = None;
+                                meta.create_done_start = Some(ctx.input(|i| i.time));
+                                ctx.request_repaint();
+                            }
                             Err(e) => meta.create_error = Some(e),
                         }
                     }
@@ -1386,14 +1456,25 @@ impl LocalyApp {
             }
         }
 
-        let is_creating_dl = meta.creating_download.is_some();
+        let finish_anim = meta
+            .create_done_start
+            .map(|t0| eval_progress_close_anim(ctx, t0));
+        if let Some(anim) = finish_anim {
+            if anim.finished {
+                ctx.request_repaint();
+                return;
+            }
+        }
+
+        let is_creating_dl = meta.creating_download.is_some() || meta.create_done_start.is_some();
         let mut keep_open = true;
         let mut open_presets_req = false;
         let mut open_core_library_req: Option<Option<CoreKind>> = None;
         let mut confirm_create = false;
 
         let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, draft.fade_start);
+        let fade_alpha = modal_fade_alpha(ctx, draft.fade_start)
+            * finish_anim.map(|a| a.window_alpha).unwrap_or(1.0);
 
         let modal_w = (screen.width() * 0.56)
             .clamp(580.0, 740.0)
@@ -1953,13 +2034,23 @@ impl LocalyApp {
 
                                 ui.add_space(gap_before_ram);
 
+                                let ram_locked = args_contain_ram(&draft.extra_args);
+                                if ram_locked {
+                                    draft.commit_ram_edit();
+                                }
+                                let ram_lock_t = ease_out_cubic(ctx.animate_bool_with_time(
+                                    egui::Id::new("create_srv_ram_lock_anim"),
+                                    ram_locked,
+                                    0.22,
+                                ));
                                 custom_block_rect = draft.draw_ram_row(
                                     ui,
                                     ctx,
                                     inner_w,
                                     ram_row_h,
                                     8.0,
-                                    !is_creating_dl,
+                                    !is_creating_dl && !ram_locked,
+                                    ram_lock_t,
                                     "create_srv",
                                     &[args_id, name_id],
                                 );
@@ -1974,7 +2065,9 @@ impl LocalyApp {
                                         Sense::click()
                                     },
                                 );
-                                if let Some(ref job) = meta.creating_download {
+                                if let Some(anim) = finish_anim {
+                                    paint_progress_finish_pill(ui.painter(), add_rect, 7.0, anim);
+                                } else if let Some(ref job) = meta.creating_download {
                                     ui.painter().rect_filled(
                                         add_rect,
                                         Rounding::same(7.0),
@@ -2052,7 +2145,10 @@ impl LocalyApp {
                     });
             });
 
-        if draft.editing_ram != CustomRamEdit::None && !is_creating_dl {
+        if draft.editing_ram != CustomRamEdit::None
+            && !is_creating_dl
+            && !args_contain_ram(&draft.extra_args)
+        {
             draft.handle_custom_ram_keys(ctx, custom_block_rect, &[args_id, name_id]);
         } else if !is_creating_dl
             && !meta.editing_name
@@ -2088,13 +2184,17 @@ impl LocalyApp {
         }
 
         if confirm_create {
-            if meta.core_kind != CoreKind::PumpkinMC && !is_java_installed() {
+            if meta.core_kind != CoreKind::PumpkinMC && !has_any_java() {
+                let recommended = recommended_java_for_mc_version(&meta.core_version);
                 draft.create_meta = Some(meta);
                 self.server_modal = Some(draft);
-                self.java_modal = Some(JavaModalState {
-                    issue: crate::server::JavaIssue::Missing,
-                    fade_start: ctx.input(|i| i.time),
-                });
+                self.java_modal = Some(JavaModalState::new(
+                    JavaIssue::Missing {
+                        server_id: None,
+                        recommended,
+                    },
+                    ctx.input(|i| i.time),
+                ));
                 ctx.request_repaint();
                 return;
             }

@@ -1,6 +1,6 @@
 use super::dialogs::CoreInfoModal;
 use super::icons::{
-    draw_eye_icon, draw_folder_icon, draw_pencil_underline_icon, draw_server_core_icon,
+    draw_folder_icon, draw_palette_icon, draw_pencil_underline_icon, draw_server_core_icon,
 };
 use super::ripple::handle_ripple;
 use super::theme::{
@@ -83,17 +83,30 @@ impl ConsoleGalleyCache {
                 LogLevel::System => Color32::from_rgb(122, 122, 122),
             };
             if plugin_colors {
-                for (seg, rgb_opt) in &line.spans {
-                    let col = match rgb_opt {
-                        Some([r, g, b]) => Color32::from_rgb(*r, *g, *b),
-                        None => base_color,
-                    };
+                if let Some(ref spans) = line.spans {
+                    for (seg, rgb_opt) in spans {
+                        let col = match rgb_opt {
+                            Some([r, g, b]) => Color32::from_rgb(*r, *g, *b),
+                            None => base_color,
+                        };
+                        full_job.append(
+                            seg,
+                            0.0,
+                            egui::TextFormat {
+                                font_id: mono_font.clone(),
+                                color: col,
+                                line_height: Some(17.5),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                } else {
                     full_job.append(
-                        seg,
+                        &line.text,
                         0.0,
                         egui::TextFormat {
                             font_id: mono_font.clone(),
-                            color: col,
+                            color: base_color,
                             line_height: Some(17.5),
                             ..Default::default()
                         },
@@ -400,7 +413,7 @@ impl LocalyApp {
                                     &eye_resp,
                                     false,
                                 );
-                                draw_eye_icon(
+                                draw_palette_icon(
                                     ui.painter(),
                                     eye_rect.center(),
                                     !self.console_plugin_colors,
@@ -458,20 +471,21 @@ impl LocalyApp {
                             Sense::click_and_drag(),
                         );
                         let max_scroll = (content_height - viewport_height).max(0.0);
-                        let hovered_console = ctx
-                            .input(|i| i.pointer.hover_pos())
-                            .map(|p| console_inner_rect.contains(p))
-                            .unwrap_or(false);
+                        let hovered_console = can_auto_type
+                            && ctx
+                                .input(|i| i.pointer.hover_pos())
+                                .map(|p| console_inner_rect.contains(p))
+                                .unwrap_or(false);
                         let wheel_delta_y = if hovered_console {
                             ctx.input(|i| i.raw_scroll_delta.y + i.smooth_scroll_delta.y)
                         } else {
                             0.0
                         };
                         let user_scrolled_up = wheel_delta_y > 0.5;
-                        let sb_interacted = sb_resp.clicked() || sb_resp.dragged();
+                        let sb_interacted = can_auto_type && (sb_resp.clicked() || sb_resp.dragged());
 
                         let mut drag_select_scrolled = false;
-                        if max_scroll > 1.0 && !sb_interacted {
+                        if can_auto_type && max_scroll > 1.0 && !sb_interacted {
                             let (primary_down, press_origin, ptr_pos, dt) = ctx.input(|i| {
                                 (
                                     i.pointer.primary_down(),
