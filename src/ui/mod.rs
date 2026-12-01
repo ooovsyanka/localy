@@ -18,7 +18,7 @@ use crate::server::{ServerManager, ServerStatus};
 use crate::updater::{check_for_update, UpdateInfo};
 use console::ConsoleGalleyCache;
 use core_library::{load_core_logo_texture, CoreLibraryModal, CoreLibraryOutcome};
-use dialogs::{CoreInfoModal, DeleteConfirmModal, UpdateModalState};
+use dialogs::{CoreInfoModal, DeleteConfirmModal, JavaModalState, UpdateModalState};
 use eframe::egui::{self, Color32, Frame, Margin, Rounding, Sense, TextureHandle, Vec2};
 use presets_modal::PresetsModalState;
 use ripple::prune_ripples;
@@ -46,7 +46,7 @@ pub struct LocalyApp {
     presets_modal: Option<PresetsModalState>,
     core_info_modal: Option<CoreInfoModal>,
     core_library_modal: Option<CoreLibraryModal>,
-    java_missing_modal: Option<f64>,
+    java_modal: Option<JavaModalState>,
     delete_confirm_modal: Option<DeleteConfirmModal>,
     update_modal: Option<UpdateModalState>,
     update_check_rx: Option<Arc<Mutex<Option<Option<UpdateInfo>>>>>,
@@ -99,7 +99,7 @@ impl LocalyApp {
             presets_modal: None,
             core_info_modal: None,
             core_library_modal: None,
-            java_missing_modal: None,
+            java_modal: None,
             delete_confirm_modal: None,
             update_modal: None,
             update_check_rx: Some(update_rx),
@@ -130,7 +130,7 @@ impl LocalyApp {
             || self.presets_modal.is_some()
             || self.core_info_modal.is_some()
             || self.core_library_modal.is_some()
-            || self.java_missing_modal.is_some()
+            || self.java_modal.is_some()
             || self.delete_confirm_modal.is_some()
     }
 
@@ -310,6 +310,13 @@ impl eframe::App for LocalyApp {
 
         self.manager.tick_slp(&self.config.servers, ctx.clone());
 
+        if let Some(issue) = self.manager.take_java_issue(&self.config.servers) {
+            self.java_modal = Some(JavaModalState {
+                issue,
+                fade_start: ctx.input(|i| i.time),
+            });
+        }
+
         let any_active = self.config.servers.iter().any(|s| {
             self.manager
                 .get_runtime(&s.id)
@@ -382,8 +389,8 @@ impl eframe::App for LocalyApp {
             self.draw_update_modal(ctx);
         } else if self.delete_confirm_modal.is_some() {
             self.draw_delete_confirm_modal(ctx);
-        } else if self.java_missing_modal.is_some() {
-            self.draw_java_missing_modal(ctx);
+        } else if self.java_modal.is_some() {
+            self.draw_java_modal(ctx);
         } else if let Some(mut lib) = self.core_library_modal.take() {
             match lib.show(ctx) {
                 CoreLibraryOutcome::KeepOpen => {
