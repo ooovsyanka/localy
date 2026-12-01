@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
-pub const APP_VERSION: &str = "v1.1-beta";
+pub const APP_VERSION: &str = "v1.2-beta";
 const RELEASES_API_URL: &str = "https://api.github.com/repos/ooovsyanka/localy/releases?per_page=5";
 
 #[derive(Debug, Clone)]
