@@ -2,7 +2,7 @@ use super::dialogs::DeleteConfirmModal;
 use super::icons::{
     draw_external_arrow_icon, draw_plus_icon, draw_sidebar_badge_icon, draw_trash_icon,
 };
-use super::ripple::{handle_ripple, paint_ripples_for, trigger_ripple};
+use super::ripple::{handle_icon_ripple, paint_ripples_for, trigger_ripple};
 use super::theme::{
     ease_out_cubic, fade_color, font_inter, font_unbounded_bold, lerp_f32, ACCENT_DANGER, CARD_BG,
     CARD_BG_HOVER, CARD_BG_SELECTED, DOT_GRAY, DOT_GREEN, DOT_ORANGE, DOT_RED, PANEL_BG,
@@ -82,14 +82,13 @@ impl LocalyApp {
                             ui.id().with("sidebar_collapse_toggle"),
                             Sense::click(),
                         );
-                        handle_ripple(
+                        handle_icon_ripple(
                             ui.painter(),
                             ctx,
                             ui.id().with("sidebar_collapse_ripple"),
                             toggle_rect,
                             6.0,
                             &toggle_resp,
-                            false,
                         );
                         draw_sidebar_badge_icon(
                             ui.painter(),
@@ -123,14 +122,13 @@ impl LocalyApp {
                                 },
                             );
                             if open_t > 0.7 {
-                                handle_ripple(
+                                handle_icon_ripple(
                                     ui.painter(),
                                     ctx,
                                     ui.id().with("sidebar_new_srv_ripple"),
                                     plus_rect,
                                     6.0,
                                     &plus_resp,
-                                    false,
                                 );
                             }
                             let plus_col = if open_t > 0.7 && plus_resp.hovered() {
@@ -166,14 +164,13 @@ impl LocalyApp {
                                 },
                             );
                             if open_t > 0.7 {
-                                handle_ripple(
+                                handle_icon_ripple(
                                     ui.painter(),
                                     ctx,
                                     ui.id().with("sidebar_add_btn_ripple"),
                                     import_rect,
                                     6.0,
                                     &import_resp,
-                                    false,
                                 );
                             }
                             let import_col = if open_t > 0.7 && import_resp.hovered() {

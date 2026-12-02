@@ -1,9 +1,9 @@
 use super::icons::{
     draw_box_icon, draw_check_icon, draw_check_icon_small, draw_core_type_icons_right,
     draw_download_tray_icon, draw_external_arrow_icon, draw_faded_vertical_line,
-    draw_mod_arrows_icon, draw_plus_icon, draw_server_rack_icon,
+    draw_mod_arrows_icon, draw_plus_icon, draw_server_rack_icon, draw_svg_icon, SvgIcon,
 };
-use super::ripple::handle_ripple;
+use super::ripple::{handle_icon_ripple, handle_ripple};
 use super::theme::{
     ease_out_cubic, font_inter, font_unbounded, font_unbounded_bold, lerp_f32,
     modal_visibility_alpha, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -1194,18 +1194,13 @@ impl CoreLibraryModal {
                                             font_inter(12.5),
                                             TEXT_SECONDARY,
                                         );
-                                    } else if let Some(ref err) = inst.fetch_error {
-                                        ui.painter().text(
+                                    } else if inst.fetch_error.is_some() {
+                                        draw_svg_icon(
+                                            ui.painter(),
+                                            SvgIcon::Warning,
                                             wheel_rect.center(),
-                                            Align2::CENTER_CENTER,
-                                            truncate_text(
-                                                ui,
-                                                err,
-                                                &font_inter(11.5),
-                                                wheel_rect.width(),
-                                            ),
-                                            font_inter(11.5),
-                                            Color32::from_rgb(225, 82, 82),
+                                            24.0,
+                                            Color32::from_rgb(175, 175, 175),
                                         );
                                     } else if inst.versions.is_empty() {
                                         ui.painter().text(
@@ -1382,14 +1377,13 @@ impl CoreLibraryModal {
                                         );
                                         if inst.text_fade_val > 0.01 {
                                             if plus_active {
-                                                handle_ripple(
+                                                handle_icon_ripple(
                                                     &wheel_painter,
                                                     ctx,
                                                     ui.id().with("ver_install_plus_ripple"),
                                                     plus_rect,
                                                     6.0,
                                                     &plus_resp,
-                                                    false,
                                                 );
                                             }
                                             let p_col = if plus_active && plus_resp.hovered() {
@@ -1431,14 +1425,13 @@ impl CoreLibraryModal {
                                                 Color32::from_rgb(21, 21, 21)
                                             },
                                         );
-                                        handle_ripple(
+                                        handle_icon_ripple(
                                             &wheel_painter,
                                             ctx,
                                             ui.id().with("ver_download_pc_ripple"),
                                             dl_rect,
                                             7.0,
                                             &dl_resp,
-                                            false,
                                         );
                                         draw_download_tray_icon(
                                             &wheel_painter,
