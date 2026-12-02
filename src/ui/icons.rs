@@ -1,6 +1,132 @@
-use super::theme::{font_unbounded_bold, PANEL_BG};
+use super::theme::font_unbounded_bold;
 use crate::config::ServerCore;
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Rounding, Stroke, TextureHandle, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, Pos2, Rect, Rounding, Stroke, TextureHandle, TextureOptions,
+    Vec2,
+};
+use std::collections::HashMap;
+
+const SVG_ICON_CACHE_KEY: &str = "localy_svg_icon_cache";
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SvgIcon {
+    Check,
+    Copy,
+    Folder,
+    Forge,
+    Mods,
+    Paper,
+    Pencil,
+    Plugin,
+    Plus,
+    Purpur,
+    Reverse,
+    RightArrow,
+    Server,
+    Trash,
+    Version,
+    Warning,
+}
+
+impl SvgIcon {
+    fn png_bytes(self) -> &'static [u8] {
+        match self {
+            SvgIcon::Check => include_bytes!("../../assets/icons/check.png"),
+            SvgIcon::Copy => include_bytes!("../../assets/icons/copy.png"),
+            SvgIcon::Folder => include_bytes!("../../assets/icons/folder.png"),
+            SvgIcon::Forge => include_bytes!("../../assets/icons/forge.png"),
+            SvgIcon::Mods => include_bytes!("../../assets/icons/mods.png"),
+            SvgIcon::Paper => include_bytes!("../../assets/icons/paper.png"),
+            SvgIcon::Pencil => include_bytes!("../../assets/icons/pencil.png"),
+            SvgIcon::Plugin => include_bytes!("../../assets/icons/plugin.png"),
+            SvgIcon::Plus => include_bytes!("../../assets/icons/plus.png"),
+            SvgIcon::Purpur => include_bytes!("../../assets/icons/purpur.png"),
+            SvgIcon::Reverse => include_bytes!("../../assets/icons/reverse.png"),
+            SvgIcon::RightArrow => include_bytes!("../../assets/icons/right_arrow.png"),
+            SvgIcon::Server => include_bytes!("../../assets/icons/server.png"),
+            SvgIcon::Trash => include_bytes!("../../assets/icons/trash.png"),
+            SvgIcon::Version => include_bytes!("../../assets/icons/version.png"),
+            SvgIcon::Warning => include_bytes!("../../assets/icons/warning.png"),
+        }
+    }
+
+    fn key_name(self) -> &'static str {
+        match self {
+            SvgIcon::Check => "svg_icon_check",
+            SvgIcon::Copy => "svg_icon_copy",
+            SvgIcon::Folder => "svg_icon_folder",
+            SvgIcon::Forge => "svg_icon_forge",
+            SvgIcon::Mods => "svg_icon_mods",
+            SvgIcon::Paper => "svg_icon_paper",
+            SvgIcon::Pencil => "svg_icon_pencil",
+            SvgIcon::Plugin => "svg_icon_plugin",
+            SvgIcon::Plus => "svg_icon_plus",
+            SvgIcon::Purpur => "svg_icon_purpur",
+            SvgIcon::Reverse => "svg_icon_reverse",
+            SvgIcon::RightArrow => "svg_icon_right_arrow",
+            SvgIcon::Server => "svg_icon_server",
+            SvgIcon::Trash => "svg_icon_trash",
+            SvgIcon::Version => "svg_icon_version",
+            SvgIcon::Warning => "svg_icon_warning",
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct SvgIconCache {
+    textures: HashMap<SvgIcon, (TextureHandle, f32)>,
+}
+
+fn get_svg_icon_tex(ctx: &egui::Context, icon: SvgIcon) -> Option<(TextureHandle, f32)> {
+    let cached = ctx.data(|d| {
+        d.get_temp::<SvgIconCache>(egui::Id::new(SVG_ICON_CACHE_KEY))
+            .and_then(|c| c.textures.get(&icon).cloned())
+    });
+    if cached.is_some() {
+        return cached;
+    }
+
+    let img = image::load_from_memory(icon.png_bytes()).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let aspect = w as f32 / h as f32;
+    let color_img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+    let tex = ctx.load_texture(icon.key_name(), color_img, TextureOptions::LINEAR);
+    let entry = (tex, aspect);
+
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<SvgIconCache>(egui::Id::new(SVG_ICON_CACHE_KEY));
+        cache.textures.insert(icon, entry.clone());
+    });
+    Some(entry)
+}
+
+pub fn draw_svg_icon(
+    painter: &egui::Painter,
+    icon: SvgIcon,
+    center: Pos2,
+    max_dim: f32,
+    color: Color32,
+) {
+    let Some((tex, aspect)) = get_svg_icon_tex(painter.ctx(), icon) else {
+        return;
+    };
+    let size = if aspect >= 1.0 {
+        Vec2::new(max_dim, max_dim / aspect)
+    } else {
+        Vec2::new(max_dim * aspect, max_dim)
+    };
+    let rect = Rect::from_center_size(center, size);
+    painter.image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        color,
+    );
+}
 
 pub fn draw_server_core_icon(
     ui: &egui::Ui,
@@ -19,53 +145,13 @@ pub fn draw_server_core_icon(
     let painter = ui.painter();
     match core {
         ServerCore::Paper => {
-            let nose = Pos2::new(center.x + 8.0, center.y - 6.5);
-            let left_tip = Pos2::new(center.x - 8.0, center.y - 1.0);
-            let inner_notch = Pos2::new(center.x - 1.8, center.y + 1.5);
-            let bottom_tip = Pos2::new(center.x + 4.2, center.y + 6.8);
-            let lower_inner = Pos2::new(center.x + 0.2, center.y + 2.8);
-            let tail_tip = Pos2::new(center.x - 1.4, center.y + 5.6);
-
-            painter.add(egui::Shape::convex_polygon(
-                vec![left_tip, nose, inner_notch],
-                color,
-                Stroke::NONE,
-            ));
-            painter.add(egui::Shape::convex_polygon(
-                vec![nose, bottom_tip, lower_inner],
-                color,
-                Stroke::NONE,
-            ));
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    Pos2::new(center.x - 1.2, center.y + 2.4),
-                    Pos2::new(center.x + 1.2, center.y + 4.2),
-                    tail_tip,
-                ],
-                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 180),
-                Stroke::NONE,
-            ));
-            painter.line_segment(
-                [
-                    Pos2::new(center.x + 4.8, center.y - 3.8),
-                    Pos2::new(center.x - 1.5, center.y + 1.9),
-                ],
-                Stroke::new(1.5_f32, PANEL_BG),
-            );
+            draw_svg_icon(painter, SvgIcon::Paper, center, 15.5, color);
         }
         ServerCore::Purpur => {
-            let sz = 5.0_f32;
-            let off = 3.5_f32;
-            for (dx, dy) in [(-off, -off), (off, -off), (-off, off), (off, off)] {
-                painter.rect_filled(
-                    Rect::from_center_size(
-                        Pos2::new(center.x + dx, center.y + dy),
-                        Vec2::splat(sz),
-                    ),
-                    Rounding::same(1.2),
-                    color,
-                );
-            }
+            draw_svg_icon(painter, SvgIcon::Purpur, center, 16.0, color);
+        }
+        ServerCore::Forge => {
+            draw_svg_icon(painter, SvgIcon::Forge, center, 18.0, color);
         }
         ServerCore::Spigot => {
             let stroke = Stroke::new(1.7_f32, color);
@@ -113,37 +199,8 @@ pub fn draw_server_core_icon(
                 );
             }
         }
-        ServerCore::Forge => {
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(center.x, center.y - 3.2), Vec2::new(14.0, 3.8)),
-                Rounding::same(1.2),
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(center.x, center.y + 0.8), Vec2::new(5.5, 4.5)),
-                Rounding::ZERO,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(center.x, center.y + 4.8), Vec2::new(11.0, 2.8)),
-                Rounding::same(1.0),
-                color,
-            );
-        }
         ServerCore::Vanilla => {
-            let stroke = Stroke::new(1.3_f32, color);
-            let top = Pos2::new(center.x, center.y - 6.8);
-            let tr = Pos2::new(center.x + 6.2, center.y - 3.3);
-            let br = Pos2::new(center.x + 6.2, center.y + 3.5);
-            let bot = Pos2::new(center.x, center.y + 6.8);
-            let bl = Pos2::new(center.x - 6.2, center.y + 3.5);
-            let tl = Pos2::new(center.x - 6.2, center.y - 3.3);
-            for seg in [top, tr, br, bot, bl, tl, top].windows(2) {
-                painter.line_segment([seg[0], seg[1]], stroke);
-            }
-            painter.line_segment([tl, center], stroke);
-            painter.line_segment([tr, center], stroke);
-            painter.line_segment([center, bot], stroke);
+            draw_svg_icon(painter, SvgIcon::Plugin, center, 15.0, color);
         }
         ServerCore::Velocity => {
             let stroke = Stroke::new(2.0_f32, color);
@@ -175,26 +232,7 @@ pub fn draw_server_core_icon(
 }
 
 pub fn draw_folder_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.3_f32, color);
-    let l = center.x - 6.5;
-    let r = center.x + 6.5;
-    let t = center.y - 4.8;
-    let b = center.y + 5.0;
-    let tab_x = l + 4.8;
-    let tab_y = t + 2.0;
-
-    let pts = [
-        Pos2::new(l, t),
-        Pos2::new(tab_x, t),
-        Pos2::new(tab_x + 1.6, tab_y),
-        Pos2::new(r, tab_y),
-        Pos2::new(r, b),
-        Pos2::new(l, b),
-        Pos2::new(l, t),
-    ];
-    for seg in pts.windows(2) {
-        painter.line_segment([seg[0], seg[1]], stroke);
-    }
+    draw_svg_icon(painter, SvgIcon::Folder, center, 15.5, color);
 }
 
 pub fn draw_eye_icon(painter: &egui::Painter, center: Pos2, hidden: bool, color: Color32) {
@@ -230,58 +268,8 @@ pub fn draw_eye_icon(painter: &egui::Painter, center: Pos2, hidden: bool, color:
     }
 }
 
-pub fn draw_palette_icon(painter: &egui::Painter, center: Pos2, crossed: bool, color: Color32) {
-    let stroke = Stroke::new(1.3_f32, color);
-    let r = 6.5_f32;
-    const STEPS: usize = 16;
-    let mut pts = Vec::with_capacity(STEPS + 4);
-
-    let a_start = 0.22_f32;
-    let a_end = std::f32::consts::TAU - 0.52_f32;
-    for i in 0..=STEPS {
-        let t = i as f32 / STEPS as f32;
-        let a = a_start + (a_end - a_start) * t;
-        pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
-    }
-    pts.push(Pos2::new(center.x + 2.4, center.y + 1.2));
-    pts.push(Pos2::new(center.x + 1.8, center.y + 3.6));
-    pts.push(pts[0]);
-
-    for seg in pts.windows(2) {
-        painter.line_segment([seg[0], seg[1]], stroke);
-    }
-
-    for (dx, dy) in [(-2.8_f32, -1.6_f32), (-0.4, -3.4), (2.4, -2.0), (-2.2, 1.8)] {
-        painter.circle_filled(Pos2::new(center.x + dx, center.y + dy), 1.05, color);
-    }
-
-    if crossed {
-        painter.line_segment(
-            [
-                Pos2::new(center.x - 6.8, center.y + 6.0),
-                Pos2::new(center.x + 6.8, center.y - 6.0),
-            ],
-            Stroke::new(1.6_f32, color),
-        );
-    }
-}
-
 pub fn draw_copy_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.25_f32, color);
-    let front = Rect::from_center_size(
-        Pos2::new(center.x + 1.5, center.y + 1.5),
-        Vec2::new(8.0, 9.0),
-    );
-    painter.rect_stroke(front, Rounding::same(1.5), stroke);
-
-    let bx0 = front.left() - 3.0;
-    let by0 = front.top() - 3.0;
-    let bx1 = front.right() - 3.0;
-    let by1 = front.bottom() - 3.0;
-    painter.line_segment([Pos2::new(bx0, by0), Pos2::new(bx1, by0)], stroke);
-    painter.line_segment([Pos2::new(bx0, by0), Pos2::new(bx0, by1)], stroke);
-    painter.line_segment([Pos2::new(bx1, by0), Pos2::new(bx1, front.top())], stroke);
-    painter.line_segment([Pos2::new(bx0, by1), Pos2::new(front.left(), by1)], stroke);
+    draw_svg_icon(painter, SvgIcon::Copy, center, 13.5, color);
 }
 
 pub fn draw_sidebar_badge_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
@@ -296,53 +284,7 @@ pub fn draw_sidebar_badge_icon(painter: &egui::Painter, center: Pos2, color: Col
 }
 
 pub fn draw_trash_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.25_f32, color);
-    painter.line_segment(
-        [
-            Pos2::new(center.x - 5.5, center.y - 4.5),
-            Pos2::new(center.x + 5.5, center.y - 4.5),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x - 2.0, center.y - 6.5),
-            Pos2::new(center.x + 2.0, center.y - 6.5),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x - 2.0, center.y - 6.5),
-            Pos2::new(center.x - 2.0, center.y - 4.5),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x + 2.0, center.y - 6.5),
-            Pos2::new(center.x + 2.0, center.y - 4.5),
-        ],
-        stroke,
-    );
-    let body = [
-        Pos2::new(center.x - 4.2, center.y - 4.5),
-        Pos2::new(center.x - 3.6, center.y + 5.8),
-        Pos2::new(center.x + 3.6, center.y + 5.8),
-        Pos2::new(center.x + 4.2, center.y - 4.5),
-    ];
-    for seg in body.windows(2) {
-        painter.line_segment([seg[0], seg[1]], stroke);
-    }
-    for dx in [-1.4_f32, 1.4_f32] {
-        painter.line_segment(
-            [
-                Pos2::new(center.x + dx, center.y - 2.0),
-                Pos2::new(center.x + dx, center.y + 3.6),
-            ],
-            Stroke::new(1.0_f32, color),
-        );
-    }
+    draw_svg_icon(painter, SvgIcon::Trash, center, 15.5, color);
 }
 
 pub fn draw_pencil_icon(
@@ -350,110 +292,50 @@ pub fn draw_pencil_icon(
     center: Pos2,
     half_size: f32,
     color: Color32,
-    width: f32,
+    _width: f32,
 ) {
-    let stroke = Stroke::new(width, color);
-    let tip = Pos2::new(center.x - half_size, center.y + half_size);
-    let top_right = Pos2::new(center.x + half_size, center.y - half_size);
-    let d = half_size * 0.42;
-
-    let p1 = Pos2::new(top_right.x - d, top_right.y - d * 0.25);
-    let p2 = Pos2::new(top_right.x + d * 0.25, top_right.y + d);
-    let p3 = Pos2::new(tip.x + d * 0.9, tip.y + d * 0.1);
-    let p4 = Pos2::new(tip.x - d * 0.1, tip.y - d * 0.9);
-
-    for seg in [p1, p2, p3, tip, p4, p1].windows(2) {
-        painter.line_segment([seg[0], seg[1]], stroke);
-    }
+    let dim = (half_size * 2.15).clamp(10.0, 16.0);
+    draw_svg_icon(painter, SvgIcon::Pencil, center, dim, color);
 }
 
 pub fn draw_pencil_underline_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    draw_pencil_icon(
+    draw_svg_icon(
         painter,
+        SvgIcon::Pencil,
         Pos2::new(center.x, center.y - 1.5),
-        6.0,
+        13.5,
         color,
-        1.5,
     );
     painter.line_segment(
         [
             Pos2::new(center.x - 6.5, center.y + 7.0),
             Pos2::new(center.x + 6.5, center.y + 7.0),
         ],
-        Stroke::new(1.5_f32, color),
+        Stroke::new(1.35_f32, color),
     );
 }
 
 pub fn draw_back_arrow_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(2.0_f32, color);
-    let left = Pos2::new(center.x - 6.0, center.y);
-    let right = Pos2::new(center.x + 6.0, center.y);
-    painter.line_segment([left, right], stroke);
-    painter.line_segment([left, Pos2::new(left.x + 4.5, center.y - 4.5)], stroke);
-    painter.line_segment([left, Pos2::new(left.x + 4.5, center.y + 4.5)], stroke);
+    draw_svg_icon(painter, SvgIcon::RightArrow, center, 12.5, color);
 }
 
 pub fn draw_plus_icon(
     painter: &egui::Painter,
     center: Pos2,
     arm: f32,
-    width: f32,
+    _width: f32,
     color: Color32,
 ) {
-    let stroke = Stroke::new(width, color);
-    painter.line_segment(
-        [
-            Pos2::new(center.x - arm, center.y),
-            Pos2::new(center.x + arm, center.y),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x, center.y - arm),
-            Pos2::new(center.x, center.y + arm),
-        ],
-        stroke,
-    );
+    let dim = (arm * 2.0).clamp(10.0, 14.0);
+    draw_svg_icon(painter, SvgIcon::Plus, center, dim, color);
 }
 
 pub fn draw_check_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(2.0_f32, color);
-    let p1 = Pos2::new(center.x - 5.5, center.y + 0.5);
-    let p2 = Pos2::new(center.x - 1.5, center.y + 4.5);
-    let p3 = Pos2::new(center.x + 6.0, center.y - 4.0);
-    painter.line_segment([p1, p2], stroke);
-    painter.line_segment([p2, p3], stroke);
+    draw_svg_icon(painter, SvgIcon::Check, center, 14.5, color);
 }
 
 pub fn draw_check_icon_small(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.5_f32, color);
-    painter.line_segment(
-        [
-            Pos2::new(center.x - 3.2, center.y + 0.2),
-            Pos2::new(center.x - 0.8, center.y + 2.6),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x - 0.8, center.y + 2.6),
-            Pos2::new(center.x + 3.5, center.y - 2.4),
-        ],
-        stroke,
-    );
-}
-
-pub fn draw_terminal_prompt_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.3_f32, color);
-    let gx = center.x - 3.5;
-    let gy = center.y;
-    painter.line_segment([Pos2::new(gx - 2.0, gy - 3.0), Pos2::new(gx + 1.5, gy)], stroke);
-    painter.line_segment([Pos2::new(gx + 1.5, gy), Pos2::new(gx - 2.0, gy + 3.0)], stroke);
-    painter.line_segment(
-        [Pos2::new(gx + 3.0, gy + 3.0), Pos2::new(gx + 7.0, gy + 3.0)],
-        stroke,
-    );
+    draw_svg_icon(painter, SvgIcon::Check, center, 8.5, color);
 }
 
 pub fn draw_chevron_right_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
@@ -475,142 +357,27 @@ pub fn draw_chevron_right_icon(painter: &egui::Painter, center: Pos2, color: Col
 }
 
 pub fn draw_exclamation_circle_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.4_f32, color);
-    painter.circle_stroke(center, 7.5, stroke);
-    painter.line_segment(
-        [
-            Pos2::new(center.x, center.y - 3.8),
-            Pos2::new(center.x, center.y + 1.0),
-        ],
-        Stroke::new(1.5_f32, color),
-    );
-    painter.circle_filled(Pos2::new(center.x, center.y + 3.6), 1.0, color);
+    draw_svg_icon(painter, SvgIcon::Warning, center, 16.5, color);
 }
 
 pub fn draw_git_branch_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.35_f32, color);
-    let r = 1.9_f32;
-    let top_l = Pos2::new(center.x - 3.6, center.y - 4.8);
-    let bot_l = Pos2::new(center.x - 3.6, center.y + 4.8);
-    let top_r = Pos2::new(center.x + 3.6, center.y - 2.6);
-
-    painter.circle_stroke(top_l, r, stroke);
-    painter.circle_stroke(bot_l, r, stroke);
-    painter.circle_stroke(top_r, r, stroke);
-
-    painter.line_segment(
-        [
-            Pos2::new(top_l.x, top_l.y + r),
-            Pos2::new(bot_l.x, bot_l.y - r),
-        ],
-        stroke,
-    );
-
-    let pts = [
-        Pos2::new(top_r.x, top_r.y + r),
-        Pos2::new(top_r.x, center.y + 1.4),
-        Pos2::new(center.x + 1.2, center.y + 3.2),
-        Pos2::new(bot_l.x + r * 0.7, bot_l.y - r * 0.7),
-    ];
-    for seg in pts.windows(2) {
-        painter.line_segment([seg[0], seg[1]], stroke);
-    }
+    draw_svg_icon(painter, SvgIcon::Version, center, 15.5, color);
 }
 
 pub fn draw_swap_arrows_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.5_f32, color);
-    let l = center.x - 6.5;
-    let r = center.x + 6.5;
-    let top_y = center.y - 3.5;
-    let bot_y = center.y + 3.5;
-
-    painter.line_segment([Pos2::new(l, top_y), Pos2::new(r, top_y)], stroke);
-    painter.line_segment([Pos2::new(l, top_y), Pos2::new(l, top_y + 2.5)], stroke);
-    painter.line_segment([Pos2::new(r, top_y), Pos2::new(r - 3.2, top_y - 3.0)], stroke);
-    painter.line_segment([Pos2::new(r, top_y), Pos2::new(r - 3.2, top_y + 3.0)], stroke);
-
-    painter.line_segment([Pos2::new(l, bot_y), Pos2::new(r, bot_y)], stroke);
-    painter.line_segment([Pos2::new(r, bot_y), Pos2::new(r, bot_y - 2.5)], stroke);
-    painter.line_segment([Pos2::new(l, bot_y), Pos2::new(l + 3.2, bot_y - 3.0)], stroke);
-    painter.line_segment([Pos2::new(l, bot_y), Pos2::new(l + 3.2, bot_y + 3.0)], stroke);
+    draw_svg_icon(painter, SvgIcon::Reverse, center, 15.0, color);
 }
 
 pub fn draw_server_rack_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.3_f32, color);
-    let top = Rect::from_center_size(Pos2::new(center.x, center.y - 4.0), Vec2::new(15.0, 6.0));
-    let bot = Rect::from_center_size(Pos2::new(center.x, center.y + 4.0), Vec2::new(15.0, 6.0));
-    painter.rect_stroke(top, Rounding::same(2.0), stroke);
-    painter.rect_stroke(bot, Rounding::same(2.0), stroke);
-    painter.circle_filled(Pos2::new(top.left() + 3.5, top.center().y), 1.0, color);
-    painter.circle_filled(Pos2::new(bot.left() + 3.5, bot.center().y), 1.0, color);
+    draw_svg_icon(painter, SvgIcon::Server, center, 17.0, color);
 }
 
 pub fn draw_box_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.15_f32, color);
-    let r = 5.2_f32;
-    let dx = r * 0.866;
-    let dy = r * 0.5;
-    let top = Pos2::new(center.x, center.y - r);
-    let tr = Pos2::new(center.x + dx, center.y - dy);
-    let br = Pos2::new(center.x + dx, center.y + dy);
-    let bot = Pos2::new(center.x, center.y + r);
-    let bl = Pos2::new(center.x - dx, center.y + dy);
-    let tl = Pos2::new(center.x - dx, center.y - dy);
-
-    for seg in [top, tr, br, bot, bl, tl, top].windows(2) {
-        painter.line_segment([seg[0], seg[1]], stroke);
-    }
-    painter.line_segment([tl, center], stroke);
-    painter.line_segment([tr, center], stroke);
-    painter.line_segment([center, bot], stroke);
+    draw_svg_icon(painter, SvgIcon::Plugin, center, 13.0, color);
 }
 
 pub fn draw_mod_arrows_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.15_f32, color);
-    let arm = 5.2_f32;
-    let head = 2.0_f32;
-
-    painter.line_segment(
-        [
-            Pos2::new(center.x - arm, center.y),
-            Pos2::new(center.x + arm, center.y),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x, center.y - arm),
-            Pos2::new(center.x, center.y + arm),
-        ],
-        stroke,
-    );
-
-    let arrows = [
-        (
-            Pos2::new(center.x, center.y - arm),
-            Pos2::new(center.x - head, center.y - arm + head),
-            Pos2::new(center.x + head, center.y - arm + head),
-        ),
-        (
-            Pos2::new(center.x, center.y + arm),
-            Pos2::new(center.x - head, center.y + arm - head),
-            Pos2::new(center.x + head, center.y + arm - head),
-        ),
-        (
-            Pos2::new(center.x - arm, center.y),
-            Pos2::new(center.x - arm + head, center.y - head),
-            Pos2::new(center.x - arm + head, center.y + head),
-        ),
-        (
-            Pos2::new(center.x + arm, center.y),
-            Pos2::new(center.x + arm - head, center.y - head),
-            Pos2::new(center.x + arm - head, center.y + head),
-        ),
-    ];
-    for (tip, a, b) in arrows {
-        painter.line_segment([tip, a], stroke);
-        painter.line_segment([tip, b], stroke);
-    }
+    draw_svg_icon(painter, SvgIcon::Mods, center, 13.0, color);
 }
 
 pub fn draw_core_type_icons_right(
@@ -670,11 +437,11 @@ pub fn draw_download_tray_icon(painter: &egui::Painter, center: Pos2, color: Col
 
 pub fn draw_external_arrow_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.3_f32, color);
-    let tr = Pos2::new(center.x + 3.5, center.y - 3.5);
-    let bl = Pos2::new(center.x - 3.5, center.y + 3.5);
+    let tr = Pos2::new(center.x + 3.8, center.y - 3.8);
+    let bl = Pos2::new(center.x - 3.8, center.y + 3.8);
     painter.line_segment([bl, tr], stroke);
-    painter.line_segment([tr, Pos2::new(tr.x - 4.2, tr.y)], stroke);
-    painter.line_segment([tr, Pos2::new(tr.x, tr.y + 4.2)], stroke);
+    painter.line_segment([tr, Pos2::new(tr.x - 4.6, tr.y)], stroke);
+    painter.line_segment([tr, Pos2::new(tr.x, tr.y + 4.6)], stroke);
 }
 
 pub fn draw_faded_vertical_line(painter: &egui::Painter, x: f32, y_top: f32, y_bottom: f32) {

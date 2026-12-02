@@ -4,8 +4,8 @@ use super::icons::{
 };
 use super::ripple::{handle_ripple, paint_ripples_for, trigger_ripple};
 use super::theme::{
-    ease_out_cubic, font_inter, font_unbounded_bold, lerp_f32, modal_fade_alpha, ACCENT_DANGER,
-    TEXT_PRIMARY,
+    ease_out_cubic, font_inter, font_unbounded_bold, lerp_f32, modal_fade_alpha,
+    modal_visibility_alpha, ACCENT_DANGER, TEXT_PRIMARY,
 };
 use super::widgets::{
     draw_back_pill, draw_custom_scrollbar, draw_floating_input, truncate_text,
@@ -142,6 +142,7 @@ struct PresetEditorDraft {
     args: String,
     just_opened: bool,
     fade_start: f64,
+    closing_start: Option<f64>,
 }
 
 impl PresetEditorDraft {
@@ -152,6 +153,7 @@ impl PresetEditorDraft {
             args: String::new(),
             just_opened: true,
             fade_start: now,
+            closing_start: None,
         }
     }
 
@@ -162,6 +164,7 @@ impl PresetEditorDraft {
             args: preset.args.clone(),
             just_opened: true,
             fade_start: now,
+            closing_start: None,
         }
     }
 }
@@ -642,162 +645,178 @@ impl LocalyApp {
             });
 
         if let Some(mut editor) = state.editor.take() {
-            let mut keep_editor = true;
-            let mut save_preset = false;
-            let editor_fade = modal_fade_alpha(ctx, editor.fade_start);
+            let (editor_fade, editor_closed_done) =
+                modal_visibility_alpha(ctx, editor.fade_start, editor.closing_start);
+            if !editor_closed_done {
+                let is_ed_closing = editor.closing_start.is_some();
+                let mut request_close_editor = false;
+                let mut save_preset = false;
 
-            let editor_w = 376.0_f32.min(presets_card_rect.width() - 32.0);
-            let editor_h = 186.0_f32;
-            let editor_rect = Rect::from_center_size(
-                presets_card_rect.center(),
-                Vec2::new(editor_w, editor_h),
-            );
+                let editor_w = 376.0_f32.min(presets_card_rect.width() - 32.0);
+                let editor_h = 186.0_f32;
+                let editor_rect = Rect::from_center_size(
+                    presets_card_rect.center(),
+                    Vec2::new(editor_w, editor_h),
+                );
 
-            egui::Area::new(egui::Id::new("preset_editor_dim_card"))
-                .fixed_pos(presets_card_rect.min)
-                .default_size(presets_card_rect.size())
-                .order(egui::Order::Tooltip)
-                .show(ctx, |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(presets_card_rect.size(), Sense::click());
-                    ui.painter().rect_filled(
-                        rect,
-                        Rounding::same(14.0),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, (178.0 * editor_fade) as u8),
-                    );
-                });
+                egui::Area::new(egui::Id::new("preset_editor_dim_card"))
+                    .fixed_pos(presets_card_rect.min)
+                    .default_size(presets_card_rect.size())
+                    .order(egui::Order::Tooltip)
+                    .show(ctx, |ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(presets_card_rect.size(), Sense::click());
+                        ui.painter().rect_filled(
+                            rect,
+                            Rounding::same(14.0),
+                            Color32::from_rgba_unmultiplied(0, 0, 0, (178.0 * editor_fade) as u8),
+                        );
+                    });
 
-            let name_id = egui::Id::new("preset_editor_name_input");
-            let args_id = egui::Id::new("preset_editor_args_input");
+                let name_id = egui::Id::new("preset_editor_name_input");
+                let args_id = egui::Id::new("preset_editor_args_input");
 
-            egui::Area::new(egui::Id::new("preset_editor_popup"))
-                .fixed_pos(editor_rect.min)
-                .default_size(editor_rect.size())
-                .order(egui::Order::Debug)
-                .show(ctx, |ui| {
-                    ui.multiply_opacity(editor_fade);
-                    ui.set_min_size(editor_rect.size());
-                    ui.set_max_size(editor_rect.size());
+                egui::Area::new(egui::Id::new("preset_editor_popup"))
+                    .fixed_pos(editor_rect.min)
+                    .default_size(editor_rect.size())
+                    .order(egui::Order::Debug)
+                    .show(ctx, |ui| {
+                        ui.multiply_opacity(editor_fade);
+                        ui.set_min_size(editor_rect.size());
+                        ui.set_max_size(editor_rect.size());
 
-                    Frame::none()
-                        .fill(Color32::from_rgb(9, 9, 9))
-                        .rounding(Rounding::same(12.0))
-                        .inner_margin(Margin::same(16.0))
-                        .show(ui, |ui| {
-                            let inner_w = editor_w - 32.0;
-                            let inner_h = editor_h - 32.0;
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(inner_w, inner_h),
-                                Layout::top_down(Align::LEFT),
-                                |ui| {
-                                    ui.set_width(inner_w);
-                                    ui.set_height(inner_h);
-                                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        Frame::none()
+                            .fill(Color32::from_rgb(9, 9, 9))
+                            .rounding(Rounding::same(12.0))
+                            .inner_margin(Margin::same(16.0))
+                            .show(ui, |ui| {
+                                let inner_w = editor_w - 32.0;
+                                let inner_h = editor_h - 32.0;
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(inner_w, inner_h),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(inner_w);
+                                        ui.set_height(inner_h);
+                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                                    draw_floating_input(
-                                        ui,
-                                        ctx,
-                                        name_id,
-                                        egui::Id::new("preset_name_float_anim"),
-                                        "Название",
-                                        &mut editor.name,
-                                        inner_w,
-                                    );
+                                        draw_floating_input(
+                                            ui,
+                                            ctx,
+                                            name_id,
+                                            egui::Id::new("preset_name_float_anim"),
+                                            "Название",
+                                            &mut editor.name,
+                                            inner_w,
+                                        );
 
-                                    ui.add_space(6.0);
+                                        ui.add_space(6.0);
 
-                                    draw_floating_input(
-                                        ui,
-                                        ctx,
-                                        args_id,
-                                        egui::Id::new("preset_args_float_anim"),
-                                        "Аргументы",
-                                        &mut editor.args,
-                                        inner_w,
-                                    );
+                                        draw_floating_input(
+                                            ui,
+                                            ctx,
+                                            args_id,
+                                            egui::Id::new("preset_args_float_anim"),
+                                            "Аргументы",
+                                            &mut editor.args,
+                                            inner_w,
+                                        );
 
-                                    ui.add_space(10.0);
+                                        ui.add_space(10.0);
 
-                                    let (row_rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(inner_w, 26.0),
-                                        Sense::hover(),
-                                    );
-                                    let check_rect = Rect::from_center_size(
-                                        Pos2::new(row_rect.right() - 12.0, row_rect.center().y),
-                                        Vec2::new(28.0, 26.0),
-                                    );
-                                    let check_resp = ui.interact(
-                                        check_rect,
-                                        ui.id().with("preset_editor_save_btn"),
-                                        Sense::click(),
-                                    );
-                                    handle_ripple(
-                                        ui.painter(),
-                                        ctx,
-                                        ui.id().with("preset_editor_save_ripple"),
-                                        check_rect,
-                                        6.0,
-                                        &check_resp,
-                                        false,
-                                    );
-                                    draw_check_icon(
-                                        ui.painter(),
-                                        check_rect.center(),
-                                        if check_resp.hovered() {
-                                            Color32::WHITE
-                                        } else {
-                                            Color32::from_rgb(225, 225, 225)
-                                        },
-                                    );
-                                    if check_resp.hovered() {
-                                        ctx.set_cursor_icon(CursorIcon::PointingHand);
-                                    }
-                                    if check_resp.clicked() {
-                                        save_preset = true;
-                                        keep_editor = false;
-                                    }
-                                },
-                            );
+                                        let (row_rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(inner_w, 26.0),
+                                            Sense::hover(),
+                                        );
+                                        let check_rect = Rect::from_center_size(
+                                            Pos2::new(row_rect.right() - 12.0, row_rect.center().y),
+                                            Vec2::new(28.0, 26.0),
+                                        );
+                                        let check_resp = ui.interact(
+                                            check_rect,
+                                            ui.id().with("preset_editor_save_btn"),
+                                            if is_ed_closing {
+                                                Sense::hover()
+                                            } else {
+                                                Sense::click()
+                                            },
+                                        );
+                                        if !is_ed_closing {
+                                            handle_ripple(
+                                                ui.painter(),
+                                                ctx,
+                                                ui.id().with("preset_editor_save_ripple"),
+                                                check_rect,
+                                                6.0,
+                                                &check_resp,
+                                                false,
+                                            );
+                                        }
+                                        draw_check_icon(
+                                            ui.painter(),
+                                            check_rect.center(),
+                                            if !is_ed_closing && check_resp.hovered() {
+                                                Color32::WHITE
+                                            } else {
+                                                Color32::from_rgb(225, 225, 225)
+                                            },
+                                        );
+                                        if !is_ed_closing && check_resp.hovered() {
+                                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if !is_ed_closing && check_resp.clicked() {
+                                            save_preset = true;
+                                            request_close_editor = true;
+                                        }
+                                    },
+                                );
+                            });
+                    });
+
+                if !is_ed_closing {
+                    if editor.just_opened {
+                        editor.just_opened = false;
+                    } else {
+                        let clicked_empty = ctx.input(|i| {
+                            i.pointer.primary_pressed()
+                                && i.pointer
+                                    .interact_pos()
+                                    .map(|p| !editor_rect.contains(p))
+                                    .unwrap_or(false)
                         });
-                });
-
-            if editor.just_opened {
-                editor.just_opened = false;
-            } else {
-                let clicked_empty = ctx.input(|i| {
-                    i.pointer.primary_pressed()
-                        && i.pointer
-                            .interact_pos()
-                            .map(|p| !editor_rect.contains(p))
-                            .unwrap_or(false)
-                });
-                if clicked_empty || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    keep_editor = false;
-                }
-            }
-
-            if save_preset {
-                let trimmed_args = clamp_ram_args(&editor.args, self.system_ram_mb);
-                let trimmed_name = if editor.name.trim().is_empty() {
-                    format!("Пресет {}", self.config.presets.len() + 1)
-                } else {
-                    editor.name.trim().to_string()
-                };
-
-                if let Some(ref edit_id) = editor.editing_preset_id {
-                    if let Some(existing) =
-                        self.config.presets.iter_mut().find(|p| p.id == *edit_id)
-                    {
-                        existing.name = trimmed_name;
-                        existing.args = trimmed_args;
+                        if clicked_empty || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                            request_close_editor = true;
+                        }
                     }
-                } else {
-                    self.config
-                        .presets
-                        .push(ArgPreset::new(trimmed_name, trimmed_args));
                 }
-                self.config.save();
-            } else if keep_editor {
+
+                if save_preset {
+                    let trimmed_args = clamp_ram_args(&editor.args, self.system_ram_mb);
+                    let trimmed_name = if editor.name.trim().is_empty() {
+                        format!("Пресет {}", self.config.presets.len() + 1)
+                    } else {
+                        editor.name.trim().to_string()
+                    };
+
+                    if let Some(ref edit_id) = editor.editing_preset_id {
+                        if let Some(existing) =
+                            self.config.presets.iter_mut().find(|p| p.id == *edit_id)
+                        {
+                            existing.name = trimmed_name;
+                            existing.args = trimmed_args;
+                        }
+                    } else {
+                        self.config
+                            .presets
+                            .push(ArgPreset::new(trimmed_name, trimmed_args));
+                    }
+                    self.config.save();
+                }
+
+                if request_close_editor {
+                    editor.closing_start = Some(ctx.input(|i| i.time));
+                    ctx.request_repaint();
+                }
                 state.editor = Some(editor);
             }
         } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -822,7 +841,8 @@ impl LocalyApp {
         if keep_open {
             self.presets_modal = Some(state);
         } else if let Some(ref mut srv_draft) = self.server_modal {
-            srv_draft.fade_start = ctx.input(|i| i.time);
+            srv_draft.fade_start = ctx.input(|i| i.time) - 1.0;
+            ctx.request_repaint();
         }
     }
 }

@@ -29,7 +29,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use theme::{
-    apply_theme, ease_out_cubic, lerp_f32, load_texture_from_path, modal_fade_alpha, BG_PURE_BLACK,
+    apply_theme, ease_out_cubic, lerp_f32, load_texture_from_path, BG_PURE_BLACK,
+    MODAL_FADE_DURATION,
 };
 
 const SIDEBAR_ANIM_DURATION: f32 = 0.26;
@@ -50,7 +51,6 @@ pub struct LocalyApp {
     delete_confirm_modal: Option<DeleteConfirmModal>,
     update_modal: Option<UpdateModalState>,
     update_check_rx: Option<Arc<Mutex<Option<Option<UpdateInfo>>>>>,
-    modal_backdrop_start: Option<f64>,
     banner_cache: HashMap<String, Option<(TextureHandle, f32)>>,
     core_cache: HashMap<String, CoreInfo>,
     core_icon_cache: HashMap<ServerCore, Option<TextureHandle>>,
@@ -62,7 +62,6 @@ pub struct LocalyApp {
     sidebar_anim_start: f64,
     console_scroll_y: f32,
     console_stick_bottom: bool,
-    console_plugin_colors: bool,
     last_log_version: u64,
     last_selected_id: Option<String>,
     intro_start: Option<f64>,
@@ -103,7 +102,6 @@ impl LocalyApp {
             delete_confirm_modal: None,
             update_modal: None,
             update_check_rx: Some(update_rx),
-            modal_backdrop_start: None,
             banner_cache: HashMap::new(),
             core_cache: HashMap::new(),
             core_icon_cache: HashMap::new(),
@@ -115,7 +113,6 @@ impl LocalyApp {
             sidebar_anim_start: 0.0,
             console_scroll_y: 0.0,
             console_stick_bottom: true,
-            console_plugin_colors: false,
             last_log_version: 0,
             last_selected_id: None,
             intro_start: None,
@@ -132,6 +129,128 @@ impl LocalyApp {
             || self.core_library_modal.is_some()
             || self.java_modal.is_some()
             || self.delete_confirm_modal.is_some()
+    }
+
+    fn has_non_closing_modal(&self, now: f64) -> bool {
+        if let Some(ref m) = self.update_modal {
+            if !m.is_fading_out(now) {
+                return true;
+            }
+        }
+        if let Some(ref m) = self.delete_confirm_modal {
+            if m.closing_start.is_none() {
+                return true;
+            }
+        }
+        if let Some(ref m) = self.java_modal {
+            if !m.is_fading_out(now) {
+                return true;
+            }
+        }
+        if let Some(ref m) = self.core_library_modal {
+            if !m.is_standalone_closing() {
+                return true;
+            }
+        }
+        if let Some(ref m) = self.core_info_modal {
+            if m.closing_start.is_none() {
+                return true;
+            }
+        }
+        if self.presets_modal.is_some() {
+            return true;
+        }
+        if let Some(ref m) = self.server_modal {
+            if !m.is_fading_out(now) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn draw_non_top_modals(&mut self, ctx: &egui::Context) {
+        if let Some(mut lib) = self.core_library_modal.take() {
+            match lib.show(ctx) {
+                CoreLibraryOutcome::KeepOpen => {
+                    self.core_library_modal = Some(lib);
+                }
+                CoreLibraryOutcome::BackToCaller => {
+                    let now = ctx.input(|i| i.time);
+                    if let Some(ref mut srv_draft) = self.server_modal {
+                        srv_draft.fade_start = now - 1.0;
+                    } else if let Some(ref mut ci) = self.core_info_modal {
+                        ci.fade_start = now - 1.0;
+                    }
+                    ctx.request_repaint();
+                }
+                CoreLibraryOutcome::InstalledJar {
+                    server_id,
+                    jar_name,
+                    core_name,
+                    version,
+                    build,
+                } => {
+                    let mut updated_cfg = None;
+                    if let Some(srv) = self.config.servers.iter_mut().find(|s| s.id == server_id) {
+                        srv.launch_file = jar_name;
+                        srv.core_hint = Some(core_name);
+                        srv.core_version_hint = Some(version);
+                        srv.core_build_hint = build;
+                        updated_cfg = Some(srv.clone());
+                    }
+                    self.config.save();
+                    self.core_cache.remove(&server_id);
+                    if let Some(cfg_snap) = updated_cfg {
+                        let fresh = detect_server_core_info_for_config(&cfg_snap);
+                        self.core_cache.insert(server_id.clone(), fresh);
+                    }
+                    self.core_library_modal = Some(lib);
+                }
+                CoreLibraryOutcome::SelectedForNewServer {
+                    kind,
+                    version,
+                    build,
+                    jar_name,
+                    staged_path,
+                } => {
+                    if let Some(ref mut srv_draft) = self.server_modal {
+                        if let Some(ref mut meta) = srv_draft.create_meta {
+                            meta.core_kind = kind;
+                            meta.core_version = version;
+                            meta.core_build = build;
+                            meta.staged_jar_name = Some(jar_name);
+                            meta.staged_file_path = Some(staged_path);
+                            meta.create_error = None;
+                            meta.logo_cache_kind = None;
+                            meta.logo_texture = None;
+                        }
+                        srv_draft.fade_start = ctx.input(|i| i.time) - 1.0;
+                    }
+                    self.draw_server_modal(ctx);
+                    ctx.request_repaint();
+                }
+                CoreLibraryOutcome::NeedJava {
+                    server_id,
+                    recommended,
+                } => {
+                    self.core_library_modal = Some(lib);
+                    self.java_modal = Some(JavaModalState::new(
+                        crate::server::JavaIssue::Missing {
+                            server_id,
+                            recommended,
+                        },
+                        ctx.input(|i| i.time) - 1.0,
+                    ));
+                    ctx.request_repaint();
+                }
+            }
+        } else if self.core_info_modal.is_some() {
+            self.draw_core_info_modal(ctx);
+        } else if self.presets_modal.is_some() {
+            self.draw_presets_modal(ctx);
+        } else {
+            self.draw_server_modal(ctx);
+        }
     }
 
     fn set_sidebar_collapsed(&mut self, collapsed: bool, ctx: &egui::Context) {
@@ -380,25 +499,33 @@ impl eframe::App for LocalyApp {
                 });
             });
 
-        if self.has_active_modal() {
-            let start = *self
-                .modal_backdrop_start
-                .get_or_insert_with(|| ctx.input(|i| i.time));
-            let bd_alpha = modal_fade_alpha(ctx, start);
+        let now = ctx.input(|i| i.time);
+        let backdrop_target = self.has_non_closing_modal(now);
+        let bd_alpha = ease_out_cubic(ctx.animate_bool_with_time(
+            egui::Id::new("unified_modal_backdrop_anim"),
+            backdrop_target,
+            MODAL_FADE_DURATION,
+        ));
+        if bd_alpha > 0.005 {
             let screen = ctx.screen_rect();
             egui::Area::new(egui::Id::new("unified_modal_backdrop"))
                 .fixed_pos(screen.min)
                 .order(egui::Order::Middle)
                 .show(ctx, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                    let (rect, _) = ui.allocate_exact_size(
+                        screen.size(),
+                        if backdrop_target {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
                     ui.painter().rect_filled(
                         rect,
                         Rounding::ZERO,
                         Color32::from_rgba_unmultiplied(0, 0, 0, (212.0 * bd_alpha) as u8),
                     );
                 });
-        } else {
-            self.modal_backdrop_start = None;
         }
 
         if self.update_modal.is_some() {
@@ -407,87 +534,11 @@ impl eframe::App for LocalyApp {
             self.draw_delete_confirm_modal(ctx);
         } else if self.java_modal.is_some() {
             self.draw_java_modal(ctx);
-        } else if let Some(mut lib) = self.core_library_modal.take() {
-            match lib.show(ctx) {
-                CoreLibraryOutcome::KeepOpen => {
-                    self.core_library_modal = Some(lib);
-                }
-                CoreLibraryOutcome::BackToCaller => {
-                    let now = ctx.input(|i| i.time);
-                    if let Some(ref mut srv_draft) = self.server_modal {
-                        srv_draft.fade_start = now - 0.045;
-                    } else if let Some(ref mut ci) = self.core_info_modal {
-                        ci.fade_start = now - 0.045;
-                    }
-                    ctx.request_repaint();
-                }
-                CoreLibraryOutcome::InstalledJar {
-                    server_id,
-                    jar_name,
-                    core_name,
-                    version,
-                    build,
-                } => {
-                    let mut updated_cfg = None;
-                    if let Some(srv) = self.config.servers.iter_mut().find(|s| s.id == server_id) {
-                        srv.launch_file = jar_name;
-                        srv.core_hint = Some(core_name);
-                        srv.core_version_hint = Some(version);
-                        srv.core_build_hint = build;
-                        updated_cfg = Some(srv.clone());
-                    }
-                    self.config.save();
-                    self.core_cache.remove(&server_id);
-                    if let Some(cfg_snap) = updated_cfg {
-                        let fresh = detect_server_core_info_for_config(&cfg_snap);
-                        self.core_cache.insert(server_id.clone(), fresh);
-                    }
-                    self.core_library_modal = Some(lib);
-                }
-                CoreLibraryOutcome::SelectedForNewServer {
-                    kind,
-                    version,
-                    build,
-                    jar_name,
-                    staged_path,
-                } => {
-                    if let Some(ref mut srv_draft) = self.server_modal {
-                        if let Some(ref mut meta) = srv_draft.create_meta {
-                            meta.core_kind = kind;
-                            meta.core_version = version;
-                            meta.core_build = build;
-                            meta.staged_jar_name = Some(jar_name);
-                            meta.staged_file_path = Some(staged_path);
-                            meta.create_error = None;
-                            meta.logo_cache_kind = None;
-                            meta.logo_texture = None;
-                        }
-                        srv_draft.fade_start = ctx.input(|i| i.time) - 0.05;
-                    }
-                    self.draw_server_modal(ctx);
-                    ctx.request_repaint();
-                }
-                CoreLibraryOutcome::NeedJava {
-                    server_id,
-                    recommended,
-                } => {
-                    self.core_library_modal = Some(lib);
-                    self.java_modal = Some(JavaModalState::new(
-                        crate::server::JavaIssue::Missing {
-                            server_id,
-                            recommended,
-                        },
-                        ctx.input(|i| i.time),
-                    ));
-                    ctx.request_repaint();
-                }
+            if self.java_modal.is_none() {
+                self.draw_non_top_modals(ctx);
             }
-        } else if self.core_info_modal.is_some() {
-            self.draw_core_info_modal(ctx);
-        } else if self.presets_modal.is_some() {
-            self.draw_presets_modal(ctx);
         } else {
-            self.draw_server_modal(ctx);
+            self.draw_non_top_modals(ctx);
         }
 
         self.draw_intro_splash(ctx);

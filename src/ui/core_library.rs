@@ -5,8 +5,8 @@ use super::icons::{
 };
 use super::ripple::handle_ripple;
 use super::theme::{
-    ease_out_cubic, font_inter, font_unbounded, font_unbounded_bold, lerp_f32, modal_fade_alpha,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ease_out_cubic, font_inter, font_unbounded, font_unbounded_bold, lerp_f32,
+    modal_visibility_alpha, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use super::widgets::{
     draw_back_pill, draw_custom_scrollbar, eval_progress_close_anim, paint_progress_finish_pill,
@@ -215,7 +215,8 @@ pub struct CoreLibraryModal {
     filter_modded: bool,
     scroll_offset_y: f32,
     card_anims: HashMap<CoreKind, CardAnim>,
-    window_fade_start: f64,
+    pub window_fade_start: f64,
+    pub closing_start: Option<f64>,
     installer: Option<CoreInstallerState>,
     logo_textures: HashMap<CoreKind, Option<TextureHandle>>,
 }
@@ -233,6 +234,7 @@ impl CoreLibraryModal {
             scroll_offset_y: 0.0,
             card_anims: HashMap::new(),
             window_fade_start: now,
+            closing_start: None,
             installer: None,
             logo_textures: HashMap::new(),
         }
@@ -256,10 +258,16 @@ impl CoreLibraryModal {
             filter_modded: true,
             scroll_offset_y: 0.0,
             card_anims: HashMap::new(),
-            window_fade_start: now,
+            window_fade_start: now - 1.0,
+            closing_start: None,
             installer,
             logo_textures: HashMap::new(),
         }
+    }
+
+    pub fn is_standalone_closing(&self) -> bool {
+        self.closing_start.is_some()
+            && matches!(self.mode, CoreLibraryMode::ReplaceExistingServer { .. })
     }
 
     fn download_dest_dir(&self) -> PathBuf {
@@ -303,10 +311,16 @@ impl CoreLibraryModal {
     }
 
     fn draw_library(&mut self, ctx: &egui::Context) -> CoreLibraryOutcome {
-        let mut outcome = CoreLibraryOutcome::KeepOpen;
+        let (window_alpha, close_done) =
+            modal_visibility_alpha(ctx, self.window_fade_start, self.closing_start);
+        if close_done {
+            return CoreLibraryOutcome::BackToCaller;
+        }
+        let is_closing = self.closing_start.is_some();
+
+        let mut request_back = false;
         let mut open_core: Option<CoreKind> = None;
 
-        let window_alpha = modal_fade_alpha(ctx, self.window_fade_start);
         let card_rect = Self::modal_rect(ctx);
 
         let mut logos_map: HashMap<CoreKind, TextureHandle> = HashMap::new();
@@ -381,9 +395,9 @@ impl CoreLibraryModal {
                                     ctx,
                                     back_rect,
                                     ui.id().with("core_lib_back_btn"),
-                                    true,
+                                    !is_closing,
                                 ) {
-                                    outcome = CoreLibraryOutcome::BackToCaller;
+                                    request_back = true;
                                 }
 
                                 ui.add_space(14.0);
@@ -722,17 +736,28 @@ impl CoreLibraryModal {
                     });
             });
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            outcome = CoreLibraryOutcome::BackToCaller;
+        if !is_closing && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            request_back = true;
         }
 
-        if let Some(kind) = open_core {
-            self.installer = Some(CoreInstallerState::open(kind, ctx));
-            ctx.request_repaint();
-            return CoreLibraryOutcome::KeepOpen;
+        if !is_closing {
+            if let Some(kind) = open_core {
+                self.installer = Some(CoreInstallerState::open(kind, ctx));
+                ctx.request_repaint();
+                return CoreLibraryOutcome::KeepOpen;
+            }
         }
 
-        outcome
+        if request_back {
+            if matches!(self.mode, CoreLibraryMode::ReplaceExistingServer { .. }) {
+                self.closing_start = Some(ctx.input(|i| i.time));
+                ctx.request_repaint();
+                return CoreLibraryOutcome::KeepOpen;
+            }
+            return CoreLibraryOutcome::BackToCaller;
+        }
+
+        CoreLibraryOutcome::KeepOpen
     }
 
     fn draw_installer(&mut self, ctx: &egui::Context) -> CoreLibraryOutcome {
@@ -877,8 +902,9 @@ impl CoreLibraryModal {
 
         inst.update_scroll(ctx);
 
-        let window_alpha = modal_fade_alpha(ctx, self.window_fade_start)
-            * close_anim.map(|a| a.window_alpha).unwrap_or(1.0);
+        let (base_alpha, _) =
+            modal_visibility_alpha(ctx, self.window_fade_start, self.closing_start);
+        let window_alpha = base_alpha * close_anim.map(|a| a.window_alpha).unwrap_or(1.0);
         let card_rect = Self::modal_rect(ctx);
 
         egui::Area::new(egui::Id::new("core_library_modal_card"))

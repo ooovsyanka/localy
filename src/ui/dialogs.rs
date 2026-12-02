@@ -5,8 +5,8 @@ use super::icons::{
 };
 use super::ripple::handle_ripple;
 use super::theme::{
-    ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha, ACCENT_DANGER,
-    TEXT_PRIMARY,
+    ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha, modal_visibility_alpha,
+    ACCENT_DANGER, TEXT_PRIMARY,
 };
 use super::widgets::{
     draw_light_pill_button, eval_progress_close_anim, paint_progress_finish_pill, truncate_text,
@@ -49,6 +49,12 @@ impl UpdateModalState {
             error: None,
         }
     }
+
+    pub fn is_fading_out(&self, now: f64) -> bool {
+        self.done_start
+            .map(|t0| ((now - t0) as f32) >= 0.50)
+            .unwrap_or(false)
+    }
 }
 
 pub struct CoreInfoModal {
@@ -56,11 +62,25 @@ pub struct CoreInfoModal {
     pub server_folder: String,
     pub info: CoreInfo,
     pub fade_start: f64,
+    pub closing_start: Option<f64>,
+}
+
+impl CoreInfoModal {
+    pub fn new(server_id: String, server_folder: String, info: CoreInfo, now: f64) -> Self {
+        Self {
+            server_id,
+            server_folder,
+            info,
+            fade_start: now,
+            closing_start: None,
+        }
+    }
 }
 
 pub struct JavaModalState {
     pub issue: JavaIssue,
     pub fade_start: f64,
+    pub closing_start: Option<f64>,
     download: Option<PathDownloadJob>,
     done_start: Option<f64>,
     error: Option<String>,
@@ -71,10 +91,19 @@ impl JavaModalState {
         Self {
             issue,
             fade_start: now,
+            closing_start: None,
             download: None,
             done_start: None,
             error: None,
         }
+    }
+
+    pub fn is_fading_out(&self, now: f64) -> bool {
+        self.closing_start.is_some()
+            || self
+                .done_start
+                .map(|t0| ((now - t0) as f32) >= 0.50)
+                .unwrap_or(false)
     }
 }
 
@@ -82,6 +111,18 @@ pub struct DeleteConfirmModal {
     pub server_id: String,
     pub folder: String,
     pub fade_start: f64,
+    pub closing_start: Option<f64>,
+}
+
+impl DeleteConfirmModal {
+    pub fn new(server_id: String, folder: String, now: f64) -> Self {
+        Self {
+            server_id,
+            folder,
+            fade_start: now,
+            closing_start: None,
+        }
+    }
 }
 
 impl LocalyApp {
@@ -283,14 +324,20 @@ impl LocalyApp {
     }
 
     pub(super) fn draw_core_info_modal(&mut self, ctx: &egui::Context) {
-        let Some(modal) = self.core_info_modal.take() else {
+        let Some(mut modal) = self.core_info_modal.take() else {
             return;
         };
 
-        let mut keep_open = true;
+        let (fade_alpha, closed_done) =
+            modal_visibility_alpha(ctx, modal.fade_start, modal.closing_start);
+        if closed_done {
+            return;
+        }
+        let is_closing = modal.closing_start.is_some();
+
+        let mut request_close = false;
         let mut open_library = false;
         let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start);
         let modal_core_icon_tex = self.get_or_load_core_icon_tex(ctx, modal.info.core);
 
         let card_w = 276.0_f32;
@@ -363,47 +410,68 @@ impl LocalyApp {
                         let swap_resp = ui.interact(
                             swap_rect,
                             ui.id().with("core_info_swap_btn"),
-                            Sense::click(),
+                            if is_closing {
+                                Sense::hover()
+                            } else {
+                                Sense::click()
+                            },
                         );
-                        handle_ripple(
-                            ui.painter(),
-                            ctx,
-                            ui.id().with("core_info_swap_ripple"),
-                            swap_rect,
-                            6.0,
-                            &swap_resp,
-                            false,
-                        );
+                        if !is_closing {
+                            handle_ripple(
+                                ui.painter(),
+                                ctx,
+                                ui.id().with("core_info_swap_ripple"),
+                                swap_rect,
+                                6.0,
+                                &swap_resp,
+                                false,
+                            );
+                        }
                         draw_swap_arrows_icon(
                             ui.painter(),
                             swap_rect.center(),
-                            if swap_resp.hovered() {
+                            if !is_closing && swap_resp.hovered() {
                                 Color32::WHITE
                             } else {
                                 Color32::from_rgb(225, 225, 225)
                             },
                         );
-                        if swap_resp.hovered() {
+                        if !is_closing && swap_resp.hovered() {
                             ctx.set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        if swap_resp.clicked() {
+                        if !is_closing && swap_resp.clicked() {
                             open_library = true;
                         }
 
-                        if draw_light_pill_button(
-                            ui,
-                            ctx,
-                            ok_rect,
-                            ui.id().with("core_info_ok_btn"),
-                            "OK",
-                        ) {
-                            keep_open = false;
+                        if !is_closing
+                            && draw_light_pill_button(
+                                ui,
+                                ctx,
+                                ok_rect,
+                                ui.id().with("core_info_ok_btn"),
+                                "OK",
+                            )
+                        {
+                            request_close = true;
+                        } else if is_closing {
+                            ui.painter().rect_filled(
+                                ok_rect,
+                                Rounding::same(6.0),
+                                Color32::from_rgb(220, 220, 220),
+                            );
+                            ui.painter().text(
+                                ok_rect.center(),
+                                Align2::CENTER_CENTER,
+                                "OK",
+                                super::theme::font_montserrat(11.5),
+                                Color32::from_rgb(12, 12, 12),
+                            );
                         }
                     });
             });
 
-        if ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
-            keep_open = false;
+        if !is_closing && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+            request_close = true;
         }
 
         if open_library {
@@ -411,11 +479,14 @@ impl LocalyApp {
             self.core_library_modal = Some(CoreLibraryModal::new(
                 modal.server_id.clone(),
                 modal.server_folder.clone(),
-                now,
+                now - 1.0,
             ));
-            self.core_info_modal = None;
             ctx.request_repaint();
-        } else if keep_open {
+        } else if request_close {
+            modal.closing_start = Some(ctx.input(|i| i.time));
+            self.core_info_modal = Some(modal);
+            ctx.request_repaint();
+        } else {
             self.core_info_modal = Some(modal);
         }
     }
@@ -464,23 +535,35 @@ impl LocalyApp {
             }
         }
 
+        let (vis_alpha, close_done) =
+            modal_visibility_alpha(ctx, modal.fade_start, modal.closing_start);
+        if close_done {
+            return;
+        }
+
+        let has_parent_modal = self.core_library_modal.is_some() || self.server_modal.is_some();
+
         let finish_anim = modal
             .done_start
             .map(|t0| eval_progress_close_anim(ctx, t0));
         if let Some(anim) = finish_anim {
             if anim.finished {
+                let now = ctx.input(|i| i.time);
                 if let Some(ref mut draft) = self.server_modal {
-                    draft.fade_start = ctx.input(|i| i.time) - 0.045;
+                    draft.fade_start = now - 1.0;
+                }
+                if let Some(ref mut lib) = self.core_library_modal {
+                    lib.window_fade_start = now - 1.0;
                 }
                 ctx.request_repaint();
                 return;
             }
         }
 
-        let is_busy = modal.download.is_some() || modal.done_start.is_some();
+        let is_closing = modal.closing_start.is_some();
+        let is_busy = modal.download.is_some() || modal.done_start.is_some() || is_closing;
         let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start)
-            * finish_anim.map(|a| a.window_alpha).unwrap_or(1.0);
+        let fade_alpha = vis_alpha * finish_anim.map(|a| a.window_alpha).unwrap_or(1.0);
 
         let card_w = 342.0_f32;
         let card_h = 118.0_f32;
@@ -573,47 +656,63 @@ impl LocalyApp {
                             Pos2::new(ok_rect.left() - 8.0 - dl_w, content_rect.bottom() - btn_h),
                             Vec2::new(dl_w, btn_h),
                         );
+                        let progress_rect = Rect::from_min_max(dl_rect.min, ok_rect.max);
 
                         if let Some(anim) = finish_anim {
-                            paint_progress_finish_pill(ui.painter(), dl_rect, 6.0, anim);
+                            paint_progress_finish_pill(ui.painter(), progress_rect, 6.0, anim);
                         } else if let Some(ref job) = modal.download {
                             ui.painter().rect_filled(
-                                dl_rect,
+                                progress_rect,
                                 Rounding::same(6.0),
                                 Color32::from_rgb(21, 21, 21),
                             );
-                            let fill_w = dl_rect.width() * job.display_progress.clamp(0.0, 1.0);
-                            if fill_w > 0.5 {
-                                let clip = Rect::from_min_size(
-                                    dl_rect.min,
-                                    Vec2::new(fill_w, dl_rect.height()),
-                                );
-                                ui.painter().with_clip_rect(clip).rect_filled(
-                                    dl_rect,
-                                    Rounding::same(6.0),
-                                    Color32::from_rgb(240, 240, 240),
-                                );
+                            let fill_w = (progress_rect.width()
+                                * job.display_progress.clamp(0.0, 1.0))
+                            .max(14.0)
+                            .min(progress_rect.width());
+                            let fill_rect = Rect::from_min_size(
+                                progress_rect.min,
+                                Vec2::new(fill_w, progress_rect.height()),
+                            );
+                            ui.painter().rect_filled(
+                                fill_rect,
+                                Rounding::same(6.0),
+                                Color32::from_rgb(236, 236, 236),
+                            );
+                        } else if !is_closing {
+                            if draw_light_pill_button(
+                                ui,
+                                ctx,
+                                dl_rect,
+                                ui.id().with("java_err_download_btn"),
+                                action_label,
+                            ) {
+                                start_download = true;
                             }
-                        } else if draw_light_pill_button(
-                            ui,
-                            ctx,
-                            dl_rect,
-                            ui.id().with("java_err_download_btn"),
-                            action_label,
-                        ) {
-                            start_download = true;
-                        }
-
-                        if !is_busy
-                            && draw_light_pill_button(
+                            if draw_light_pill_button(
                                 ui,
                                 ctx,
                                 ok_rect,
                                 ui.id().with("java_err_ok_btn"),
                                 "ок",
-                            )
-                        {
-                            close_modal = true;
+                            ) {
+                                close_modal = true;
+                            }
+                        } else {
+                            for (r, lbl) in [(dl_rect, action_label), (ok_rect, "ок")] {
+                                ui.painter().rect_filled(
+                                    r,
+                                    Rounding::same(6.0),
+                                    Color32::from_rgb(220, 220, 220),
+                                );
+                                ui.painter().text(
+                                    r.center(),
+                                    Align2::CENTER_CENTER,
+                                    lbl,
+                                    super::theme::font_montserrat(11.5),
+                                    Color32::from_rgb(12, 12, 12),
+                                );
+                            }
                         }
                     });
             });
@@ -652,24 +751,40 @@ impl LocalyApp {
         }
 
         if close_modal {
-            if let Some(ref mut draft) = self.server_modal {
-                draft.fade_start = ctx.input(|i| i.time) - 0.045;
+            let now = ctx.input(|i| i.time);
+            if has_parent_modal {
+                if let Some(ref mut draft) = self.server_modal {
+                    draft.fade_start = now - 1.0;
+                }
+                if let Some(ref mut lib) = self.core_library_modal {
+                    lib.window_fade_start = now - 1.0;
+                }
+                ctx.request_repaint();
+            } else {
+                modal.closing_start = Some(now);
+                self.java_modal = Some(modal);
+                ctx.request_repaint();
             }
-            ctx.request_repaint();
         } else {
             self.java_modal = Some(modal);
         }
     }
 
     pub(super) fn draw_delete_confirm_modal(&mut self, ctx: &egui::Context) {
-        let Some(modal) = self.delete_confirm_modal.take() else {
+        let Some(mut modal) = self.delete_confirm_modal.take() else {
             return;
         };
 
-        let mut keep_open = true;
+        let (fade_alpha, close_done) =
+            modal_visibility_alpha(ctx, modal.fade_start, modal.closing_start);
+        if close_done {
+            return;
+        }
+        let is_closing = modal.closing_start.is_some();
+
+        let mut request_close = false;
         let mut choice: Option<bool> = None;
         let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, modal.fade_start);
 
         let card_w = 324.0_f32;
         let card_h = 114.0_f32;
@@ -719,31 +834,48 @@ impl LocalyApp {
                             Vec2::new(btn_w, btn_h),
                         );
 
-                        if draw_light_pill_button(
-                            ui,
-                            ctx,
-                            yes_rect,
-                            ui.id().with("del_srv_yes_btn"),
-                            "да",
-                        ) {
-                            choice = Some(true);
-                            keep_open = false;
-                        }
-                        if draw_light_pill_button(
-                            ui,
-                            ctx,
-                            no_rect,
-                            ui.id().with("del_srv_no_btn"),
-                            "нет",
-                        ) {
-                            choice = Some(false);
-                            keep_open = false;
+                        if !is_closing {
+                            if draw_light_pill_button(
+                                ui,
+                                ctx,
+                                yes_rect,
+                                ui.id().with("del_srv_yes_btn"),
+                                "да",
+                            ) {
+                                choice = Some(true);
+                                request_close = true;
+                            }
+                            if draw_light_pill_button(
+                                ui,
+                                ctx,
+                                no_rect,
+                                ui.id().with("del_srv_no_btn"),
+                                "нет",
+                            ) {
+                                choice = Some(false);
+                                request_close = true;
+                            }
+                        } else {
+                            for (r, lbl) in [(yes_rect, "да"), (no_rect, "нет")] {
+                                ui.painter().rect_filled(
+                                    r,
+                                    Rounding::same(6.0),
+                                    Color32::from_rgb(220, 220, 220),
+                                );
+                                ui.painter().text(
+                                    r.center(),
+                                    Align2::CENTER_CENTER,
+                                    lbl,
+                                    super::theme::font_montserrat(11.5),
+                                    Color32::from_rgb(12, 12, 12),
+                                );
+                            }
                         }
                     });
             });
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            keep_open = false;
+        if !is_closing && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            request_close = true;
         }
 
         if let Some(delete_root) = choice {
@@ -759,7 +891,13 @@ impl LocalyApp {
             } else {
                 self.delete_server(&modal.server_id);
             }
-        } else if keep_open {
+        }
+
+        if request_close {
+            modal.closing_start = Some(ctx.input(|i| i.time));
+            self.delete_confirm_modal = Some(modal);
+            ctx.request_repaint();
+        } else {
             self.delete_confirm_modal = Some(modal);
         }
     }

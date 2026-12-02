@@ -1,11 +1,11 @@
 use super::dialogs::CoreInfoModal;
 use super::icons::{
-    draw_folder_icon, draw_palette_icon, draw_pencil_underline_icon, draw_server_core_icon,
+    draw_folder_icon, draw_pencil_icon, draw_pencil_underline_icon, draw_server_core_icon,
 };
 use super::ripple::handle_ripple;
 use super::theme::{
-    cover_crop_uv, font_inter, font_mono, font_unbounded, ACCENT_CMD, ACCENT_DANGER, ACCENT_WARN,
-    CONSOLE_INPUT_WHITE, PANEL_BG, TEXT_SECONDARY,
+    cover_crop_uv, ease_out_cubic, fade_color, font_inter, font_mono, font_unbounded, lerp_f32,
+    ACCENT_CMD, ACCENT_DANGER, ACCENT_WARN, CONSOLE_INPUT_WHITE, PANEL_BG, TEXT_SECONDARY,
 };
 use super::widgets::{draw_action_button, draw_custom_scrollbar};
 use super::LocalyApp;
@@ -24,25 +24,16 @@ use std::sync::Arc;
 pub struct ConsoleGalleyCache {
     server_id: String,
     log_version: u64,
-    plugin_colors: bool,
     wrap_w_px: u32,
     ppp_bits: u32,
     galley: Option<Arc<egui::Galley>>,
 }
 
 impl ConsoleGalleyCache {
-    fn matches(
-        &self,
-        server_id: &str,
-        log_version: u64,
-        plugin_colors: bool,
-        wrap_w_px: u32,
-        ppp_bits: u32,
-    ) -> bool {
+    fn matches(&self, server_id: &str, log_version: u64, wrap_w_px: u32, ppp_bits: u32) -> bool {
         self.galley.is_some()
             && self.server_id == server_id
             && self.log_version == log_version
-            && self.plugin_colors == plugin_colors
             && self.wrap_w_px == wrap_w_px
             && self.ppp_bits == ppp_bits
     }
@@ -52,7 +43,6 @@ impl ConsoleGalleyCache {
         ctx: &egui::Context,
         server_id: &str,
         log_version: u64,
-        plugin_colors: bool,
         wrap_w: f32,
         logs: &VecDeque<LogLine>,
     ) -> Option<Arc<egui::Galley>> {
@@ -65,7 +55,7 @@ impl ConsoleGalleyCache {
             return None;
         }
 
-        if self.matches(server_id, log_version, plugin_colors, wrap_w_px, ppp_bits) {
+        if self.matches(server_id, log_version, wrap_w_px, ppp_bits) {
             return self.galley.clone();
         }
 
@@ -82,31 +72,18 @@ impl ConsoleGalleyCache {
                 LogLevel::Command => ACCENT_CMD,
                 LogLevel::System => Color32::from_rgb(122, 122, 122),
             };
-            if plugin_colors {
-                if let Some(ref spans) = line.spans {
-                    for (seg, rgb_opt) in spans {
-                        let col = match rgb_opt {
-                            Some([r, g, b]) => Color32::from_rgb(*r, *g, *b),
-                            None => base_color,
-                        };
-                        full_job.append(
-                            seg,
-                            0.0,
-                            egui::TextFormat {
-                                font_id: mono_font.clone(),
-                                color: col,
-                                line_height: Some(17.5),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                } else {
+            if let Some(ref spans) = line.spans {
+                for (seg, rgb_opt) in spans {
+                    let col = match rgb_opt {
+                        Some([r, g, b]) => Color32::from_rgb(*r, *g, *b),
+                        None => base_color,
+                    };
                     full_job.append(
-                        &line.text,
+                        seg,
                         0.0,
                         egui::TextFormat {
                             font_id: mono_font.clone(),
-                            color: base_color,
+                            color: col,
                             line_height: Some(17.5),
                             ..Default::default()
                         },
@@ -141,7 +118,6 @@ impl ConsoleGalleyCache {
         let galley = ctx.fonts(|f| f.layout_job(full_job));
         self.server_id = server_id.to_string();
         self.log_version = log_version;
-        self.plugin_colors = plugin_colors;
         self.wrap_w_px = wrap_w_px;
         self.ppp_bits = ppp_bits;
         self.galley = Some(Arc::clone(&galley));
@@ -206,7 +182,6 @@ impl LocalyApp {
         .max(160.0);
 
         let stable_wrap_w = target_console_w.max(80.0).floor();
-        let use_plugin_colors = self.console_plugin_colors;
 
         ui.vertical(|ui| {
             ui.set_width(width);
@@ -232,7 +207,6 @@ impl LocalyApp {
                             ctx,
                             &cfg.id,
                             rt.log_version,
-                            use_plugin_colors,
                             stable_wrap_w,
                             &rt.logs,
                         );
@@ -263,6 +237,7 @@ impl LocalyApp {
             let mut send_cmd_req: Option<String> = None;
             let mut open_folder_req = false;
             let mut open_core_info_req = false;
+            let mut edit_server_req = false;
 
             let console_pad = 14.0_f32;
             Frame::none()
@@ -395,41 +370,40 @@ impl LocalyApp {
                                     open_folder_req = true;
                                 }
 
-                                let eye_rect = Rect::from_center_size(
+                                let edit_rect = Rect::from_center_size(
                                     Pos2::new(folder_rect.center().x - 28.0, hdr_rect.center().y),
                                     Vec2::new(24.0, 22.0),
                                 );
-                                let eye_resp = ui.interact(
-                                    eye_rect,
-                                    ui.id().with("console_color_eye_btn"),
+                                let edit_resp = ui.interact(
+                                    edit_rect,
+                                    ui.id().with("console_edit_server_btn"),
                                     Sense::click(),
                                 );
                                 handle_ripple(
                                     ui.painter(),
                                     ctx,
-                                    ui.id().with("console_color_eye_ripple"),
-                                    eye_rect,
+                                    ui.id().with("console_edit_server_ripple"),
+                                    edit_rect,
                                     6.0,
-                                    &eye_resp,
+                                    &edit_resp,
                                     false,
                                 );
-                                draw_palette_icon(
+                                draw_pencil_icon(
                                     ui.painter(),
-                                    eye_rect.center(),
-                                    !self.console_plugin_colors,
-                                    if eye_resp.hovered() {
+                                    edit_rect.center(),
+                                    6.8,
+                                    if edit_resp.hovered() {
                                         Color32::WHITE
-                                    } else if self.console_plugin_colors {
-                                        Color32::from_rgb(218, 218, 218)
                                     } else {
                                         TEXT_SECONDARY
                                     },
+                                    1.4,
                                 );
-                                if eye_resp.hovered() {
+                                if edit_resp.hovered() {
                                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                                 }
-                                if eye_resp.clicked() {
-                                    self.console_plugin_colors = !self.console_plugin_colors;
+                                if edit_resp.clicked() {
+                                    edit_server_req = true;
                                 }
 
                                 ui.add_space(console_pad);
@@ -482,7 +456,8 @@ impl LocalyApp {
                             0.0
                         };
                         let user_scrolled_up = wheel_delta_y > 0.5;
-                        let sb_interacted = can_auto_type && (sb_resp.clicked() || sb_resp.dragged());
+                        let sb_interacted =
+                            can_auto_type && (sb_resp.clicked() || sb_resp.dragged());
 
                         let mut drag_select_scrolled = false;
                         if can_auto_type && max_scroll > 1.0 && !sb_interacted {
@@ -501,8 +476,8 @@ impl LocalyApp {
                                 if let Some(pos) = ptr_pos {
                                     let edge_margin = 18.0_f32;
                                     if pos.y < console_inner_rect.top() + edge_margin {
-                                        let over =
-                                            (console_inner_rect.top() + edge_margin - pos.y).max(0.0);
+                                        let over = (console_inner_rect.top() + edge_margin - pos.y)
+                                            .max(0.0);
                                         let speed = (200.0 + over * 10.0).min(950.0);
                                         new_scroll_y = (new_scroll_y - speed * dt).max(0.0);
                                         drag_select_scrolled = true;
@@ -565,9 +540,10 @@ impl LocalyApp {
 
                     ui.add_space(console_pad);
 
-                    let (bar_rect, bar_resp) =
-                        ui.allocate_exact_size(Vec2::new(inner_w, input_h), Sense::click());
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, input_h), Sense::hover());
                     let cmd_id = egui::Id::new("console_cmd_input");
+                    let icon_hit_rect = Rect::from_min_size(bar_rect.min, Vec2::new(34.0, input_h));
 
                     if can_auto_type
                         && selected_cfg.is_some()
@@ -603,90 +579,151 @@ impl LocalyApp {
                         }
                     }
 
-                    if bar_resp.hovered() {
-                        ctx.set_cursor_icon(CursorIcon::Text);
+                    let had_focus = ctx.memory(|m| m.has_focus(cmd_id));
+                    if had_focus && ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        self.command_input.clear();
+                        self.history_index = None;
+                        ctx.memory_mut(|m| m.surrender_focus(cmd_id));
                     }
-                    if bar_resp.clicked() {
+
+                    let is_expanded_pre =
+                        ctx.memory(|m| m.has_focus(cmd_id)) || !self.command_input.is_empty();
+                    let hit_rect = if is_expanded_pre {
+                        bar_rect
+                    } else {
+                        icon_hit_rect
+                    };
+                    let bar_resp = ui.interact(
+                        hit_rect,
+                        ui.id().with("console_cmd_hit"),
+                        if can_auto_type {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    if can_auto_type && bar_resp.hovered() {
+                        ctx.set_cursor_icon(if is_expanded_pre {
+                            CursorIcon::Text
+                        } else {
+                            CursorIcon::PointingHand
+                        });
+                    }
+                    if can_auto_type && bar_resp.clicked() {
                         ctx.memory_mut(|m| m.request_focus(cmd_id));
                     }
 
-                    ui.painter()
-                        .rect_filled(bar_rect, Rounding::same(8.0), CONSOLE_INPUT_WHITE);
+                    let is_expanded =
+                        ctx.memory(|m| m.has_focus(cmd_id)) || !self.command_input.is_empty();
+                    let expand_t = ease_out_cubic(ctx.animate_bool_with_time(
+                        egui::Id::new("console_cmd_expand_anim"),
+                        is_expanded,
+                        0.24,
+                    ));
 
-                    draw_pencil_underline_icon(
-                        ui.painter(),
-                        Pos2::new(bar_rect.left() + 19.0, bar_rect.center().y),
-                        PANEL_BG,
-                    );
-
-                    let text_rect = Rect::from_min_max(
-                        Pos2::new(bar_rect.left() + 38.0, bar_rect.top()),
-                        Pos2::new(bar_rect.right() - 12.0, bar_rect.bottom()),
-                    );
-                    let mut child_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(text_rect)
-                            .layout(Layout::left_to_right(Align::Center)),
-                    );
-                    {
-                        let v = child_ui.visuals_mut();
-                        v.selection.bg_fill = Color32::from_rgba_unmultiplied(7, 7, 7, 36);
-                        v.selection.stroke = Stroke::NONE;
-                        v.text_cursor.stroke = Stroke::new(1.5_f32, PANEL_BG);
-                        v.widgets.inactive.bg_stroke = Stroke::NONE;
-                        v.widgets.hovered.bg_stroke = Stroke::NONE;
-                        v.widgets.active.bg_stroke = Stroke::NONE;
+                    let bg_w = lerp_f32(34.0, inner_w, expand_t);
+                    let bg_rect = Rect::from_min_size(bar_rect.min, Vec2::new(bg_w, input_h));
+                    if expand_t > 0.005 {
+                        let bg_alpha = (expand_t / 0.22).clamp(0.0, 1.0);
+                        ui.painter().rect_filled(
+                            bg_rect,
+                            Rounding::same(8.0),
+                            fade_color(CONSOLE_INPUT_WHITE, bg_alpha),
+                        );
                     }
 
-                    let resp = child_ui.add_sized(
-                        text_rect.size(),
-                        TextEdit::singleline(&mut self.command_input)
-                            .id(cmd_id)
-                            .frame(false)
-                            .vertical_align(Align::Center)
-                            .font(font_inter(13.5))
-                            .text_color(PANEL_BG),
+                    let idle_icon_col = if can_auto_type && bar_resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(176, 176, 176)
+                    };
+                    let icon_col = Color32::from_rgb(
+                        lerp_f32(idle_icon_col.r() as f32, PANEL_BG.r() as f32, expand_t) as u8,
+                        lerp_f32(idle_icon_col.g() as f32, PANEL_BG.g() as f32, expand_t) as u8,
+                        lerp_f32(idle_icon_col.b() as f32, PANEL_BG.b() as f32, expand_t) as u8,
+                    );
+                    draw_pencil_underline_icon(
+                        ui.painter(),
+                        Pos2::new(bar_rect.left() + 17.0, bar_rect.center().y),
+                        icon_col,
                     );
 
-                    if resp.has_focus() {
-                        if let Some(ref cfg) = selected_cfg {
-                            if let Some(hist) = self.command_history.get(&cfg.id) {
-                                if !hist.is_empty() {
-                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                                        let next_idx = match self.history_index {
-                                            None => hist.len() - 1,
-                                            Some(idx) => idx.saturating_sub(1),
-                                        };
-                                        self.history_index = Some(next_idx);
-                                        self.command_input = hist[next_idx].clone();
-                                    } else if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
-                                        if let Some(idx) = self.history_index {
-                                            if idx + 1 < hist.len() {
-                                                let next_idx = idx + 1;
-                                                self.history_index = Some(next_idx);
-                                                self.command_input = hist[next_idx].clone();
-                                            } else {
-                                                self.history_index = None;
-                                                self.command_input.clear();
+                    if is_expanded || expand_t > 0.04 {
+                        let text_rect = Rect::from_min_max(
+                            Pos2::new(bar_rect.left() + 36.0, bar_rect.top()),
+                            Pos2::new(bar_rect.right() - 12.0, bar_rect.bottom()),
+                        );
+                        let mut child_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(text_rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        child_ui.set_clip_rect(bg_rect.intersect(ui.clip_rect()));
+                        {
+                            let v = child_ui.visuals_mut();
+                            v.selection.bg_fill = Color32::from_rgba_unmultiplied(7, 7, 7, 36);
+                            v.selection.stroke = Stroke::NONE;
+                            v.text_cursor.stroke = Stroke::new(1.5_f32, PANEL_BG);
+                            v.widgets.inactive.bg_stroke = Stroke::NONE;
+                            v.widgets.hovered.bg_stroke = Stroke::NONE;
+                            v.widgets.active.bg_stroke = Stroke::NONE;
+                        }
+
+                        let resp = child_ui.add_sized(
+                            text_rect.size(),
+                            TextEdit::singleline(&mut self.command_input)
+                                .id(cmd_id)
+                                .frame(false)
+                                .vertical_align(Align::Center)
+                                .font(font_inter(13.5))
+                                .text_color(fade_color(PANEL_BG, expand_t)),
+                        );
+
+                        if resp.has_focus() {
+                            if let Some(ref cfg) = selected_cfg {
+                                if let Some(hist) = self.command_history.get(&cfg.id) {
+                                    if !hist.is_empty() {
+                                        if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                                            let next_idx = match self.history_index {
+                                                None => hist.len() - 1,
+                                                Some(idx) => idx.saturating_sub(1),
+                                            };
+                                            self.history_index = Some(next_idx);
+                                            self.command_input = hist[next_idx].clone();
+                                        } else if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                                            if let Some(idx) = self.history_index {
+                                                if idx + 1 < hist.len() {
+                                                    let next_idx = idx + 1;
+                                                    self.history_index = Some(next_idx);
+                                                    self.command_input = hist[next_idx].clone();
+                                                } else {
+                                                    self.history_index = None;
+                                                    self.command_input.clear();
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let cmd = self.command_input.trim().to_string();
-                        if !cmd.is_empty() {
-                            send_cmd_req = Some(cmd);
-                            self.command_input.clear();
-                            self.history_index = None;
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            let cmd = self.command_input.trim().to_string();
+                            if !cmd.is_empty() {
+                                send_cmd_req = Some(cmd);
+                                self.command_input.clear();
+                                self.history_index = None;
+                                resp.request_focus();
+                            }
                         }
-                        resp.request_focus();
                     }
                 });
 
+            if edit_server_req {
+                if let Some(ref cfg) = selected_cfg {
+                    self.open_server_editor(&cfg.id, ctx);
+                }
+            }
             if open_folder_req {
                 if let Some(ref cfg) = selected_cfg {
                     open_folder_in_explorer(&cfg.folder);
@@ -696,12 +733,12 @@ impl LocalyApp {
                 if let Some(ref cfg) = selected_cfg {
                     let fresh_info = detect_server_core_info_for_config(cfg);
                     self.core_cache.insert(cfg.id.clone(), fresh_info.clone());
-                    self.core_info_modal = Some(CoreInfoModal {
-                        server_id: cfg.id.clone(),
-                        server_folder: cfg.folder.clone(),
-                        info: fresh_info,
-                        fade_start: ctx.input(|i| i.time),
-                    });
+                    self.core_info_modal = Some(CoreInfoModal::new(
+                        cfg.id.clone(),
+                        cfg.folder.clone(),
+                        fresh_info,
+                        ctx.input(|i| i.time),
+                    ));
                 }
             }
 
