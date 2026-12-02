@@ -7,7 +7,7 @@ use super::icons::{
 use super::presets_modal::{
     find_matching_preset_key, parse_ram_from_args, parse_ram_token, PresetsModalState, RamUnit,
 };
-use super::ripple::{handle_ripple, paint_ripples_for, trigger_ripple};
+use super::ripple::{handle_icon_ripple, handle_ripple, paint_ripples_for, trigger_ripple};
 use super::theme::{
     ease_out_cubic, font_inter, font_montserrat, font_unbounded, font_unbounded_bold, lerp_f32,
     load_texture_from_path, modal_visibility_alpha, TEXT_MUTED, TEXT_PRIMARY,
@@ -1844,14 +1844,13 @@ impl LocalyApp {
                                         },
                                     );
                                     if !is_creating_dl {
-                                        handle_ripple(
+                                        handle_icon_ripple(
                                             ui.painter(),
                                             ctx,
                                             ui.id().with("create_srv_versions_ripple"),
                                             swap_rect,
                                             6.0,
                                             &swap_resp,
-                                            false,
                                         );
                                     }
                                     draw_swap_arrows_icon(

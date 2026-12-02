@@ -13,7 +13,6 @@ pub const CARD_BG_SELECTED: Color32 = Color32::from_rgb(19, 19, 19);
 pub const BTN_BG: Color32 = Color32::from_rgb(8, 8, 8);
 pub const BTN_BG_HOVER: Color32 = Color32::from_rgb(17, 17, 17);
 pub const BTN_BG_ACTIVE: Color32 = Color32::from_rgb(24, 24, 24);
-pub const CONSOLE_INPUT_WHITE: Color32 = Color32::from_rgb(223, 223, 223);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 242, 242);
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(148, 148, 148);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(82, 82, 82);

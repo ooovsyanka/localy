@@ -3,7 +3,7 @@ use super::icons::{
     draw_exclamation_circle_icon, draw_git_branch_icon, draw_server_core_icon,
     draw_swap_arrows_icon,
 };
-use super::ripple::handle_ripple;
+use super::ripple::handle_icon_ripple;
 use super::theme::{
     ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha, modal_visibility_alpha,
     ACCENT_DANGER, TEXT_PRIMARY,
@@ -417,14 +417,13 @@ impl LocalyApp {
                             },
                         );
                         if !is_closing {
-                            handle_ripple(
+                            handle_icon_ripple(
                                 ui.painter(),
                                 ctx,
                                 ui.id().with("core_info_swap_ripple"),
                                 swap_rect,
                                 6.0,
                                 &swap_resp,
-                                false,
                             );
                         }
                         draw_swap_arrows_icon(

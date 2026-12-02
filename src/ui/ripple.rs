@@ -4,12 +4,19 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 const RIPPLE_DURATION: f32 = 0.32;
 const RIPPLE_STORE_KEY: &str = "localy_ripple_store";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RippleKind {
+    DarkSurface,
+    LightSurface,
+    Icon,
+}
+
 #[derive(Clone)]
 struct Ripple {
     id: egui::Id,
     origin: Pos2,
     start_time: f64,
-    light_surface: bool,
+    kind: RippleKind,
 }
 
 #[derive(Clone, Default)]
@@ -33,6 +40,15 @@ pub fn prune_ripples(ctx: &egui::Context) {
 }
 
 pub fn trigger_ripple(ctx: &egui::Context, id: egui::Id, origin: Pos2, light_surface: bool) {
+    let kind = if light_surface {
+        RippleKind::LightSurface
+    } else {
+        RippleKind::DarkSurface
+    };
+    trigger_ripple_kind(ctx, id, origin, kind);
+}
+
+fn trigger_ripple_kind(ctx: &egui::Context, id: egui::Id, origin: Pos2, kind: RippleKind) {
     let now = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
         let store = d.get_temp_mut_or_default::<RippleStore>(egui::Id::new(RIPPLE_STORE_KEY));
@@ -40,7 +56,7 @@ pub fn trigger_ripple(ctx: &egui::Context, id: egui::Id, origin: Pos2, light_sur
             id,
             origin,
             start_time: now,
-            light_surface,
+            kind,
         });
     });
     ctx.request_repaint();
@@ -58,6 +74,21 @@ pub fn handle_ripple(
     if resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
         let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
         trigger_ripple(ctx, id, origin, light_surface);
+    }
+    paint_ripples_for(painter, ctx, id, rect, corner_radius);
+}
+
+pub fn handle_icon_ripple(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    id: egui::Id,
+    rect: Rect,
+    corner_radius: f32,
+    resp: &egui::Response,
+) {
+    if resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+        let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
+        trigger_ripple_kind(ctx, id, origin, RippleKind::Icon);
     }
     paint_ripples_for(painter, ctx, id, rect, corner_radius);
 }
@@ -128,10 +159,16 @@ pub fn paint_ripples_for(
             continue;
         }
 
-        let fill = if ripple.light_surface {
-            Color32::from_rgba_unmultiplied(150, 150, 150, (9.0 * alpha_factor).round() as u8)
-        } else {
-            Color32::from_rgba_unmultiplied(96, 96, 96, (5.0 * alpha_factor).round() as u8)
+        let fill = match ripple.kind {
+            RippleKind::LightSurface => {
+                Color32::from_rgba_unmultiplied(150, 150, 150, (9.0 * alpha_factor).round() as u8)
+            }
+            RippleKind::DarkSurface => {
+                Color32::from_rgba_unmultiplied(96, 96, 96, (5.0 * alpha_factor).round() as u8)
+            }
+            RippleKind::Icon => {
+                Color32::from_rgba_unmultiplied(255, 255, 255, (30.0 * alpha_factor).round() as u8)
+            }
         };
 
         painter.add(egui::Shape::convex_polygon(clipped, fill, Stroke::NONE));

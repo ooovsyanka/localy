@@ -2,7 +2,7 @@ use super::icons::{
     draw_check_icon, draw_copy_icon, draw_dashed_rounded_rect, draw_eye_icon, draw_pencil_icon,
     draw_plus_icon, draw_trash_icon,
 };
-use super::ripple::{handle_ripple, paint_ripples_for, trigger_ripple};
+use super::ripple::{handle_icon_ripple, handle_ripple, paint_ripples_for, trigger_ripple};
 use super::theme::{
     ease_out_cubic, font_inter, font_unbounded_bold, lerp_f32, modal_fade_alpha,
     modal_visibility_alpha, ACCENT_DANGER, TEXT_PRIMARY,
@@ -315,14 +315,13 @@ impl LocalyApp {
                                                 },
                                             );
                                             if !editor_open {
-                                                handle_ripple(
+                                                handle_icon_ripple(
                                                     ui.painter(),
                                                     ctx,
                                                     ui.id().with("presets_eye_ripple"),
                                                     eye_rect,
                                                     6.0,
                                                     &eye_resp,
-                                                    false,
                                                 );
                                             }
                                             let eye_color = if !editor_open && eye_resp.hovered() {
@@ -742,14 +741,13 @@ impl LocalyApp {
                                             },
                                         );
                                         if !is_ed_closing {
-                                            handle_ripple(
+                                            handle_icon_ripple(
                                                 ui.painter(),
                                                 ctx,
                                                 ui.id().with("preset_editor_save_ripple"),
                                                 check_rect,
                                                 6.0,
                                                 &check_resp,
-                                                false,
                                             );
                                         }
                                         draw_check_icon(

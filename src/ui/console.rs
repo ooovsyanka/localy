@@ -2,10 +2,10 @@ use super::dialogs::CoreInfoModal;
 use super::icons::{
     draw_folder_icon, draw_pencil_icon, draw_pencil_underline_icon, draw_server_core_icon,
 };
-use super::ripple::handle_ripple;
+use super::ripple::handle_icon_ripple;
 use super::theme::{
     cover_crop_uv, ease_out_cubic, fade_color, font_inter, font_mono, font_unbounded, lerp_f32,
-    ACCENT_CMD, ACCENT_DANGER, ACCENT_WARN, CONSOLE_INPUT_WHITE, PANEL_BG, TEXT_SECONDARY,
+    ACCENT_CMD, ACCENT_DANGER, ACCENT_WARN, PANEL_BG, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use super::widgets::{draw_action_button, draw_custom_scrollbar};
 use super::LocalyApp;
@@ -251,13 +251,146 @@ impl LocalyApp {
                     ui.set_height(inner_h);
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                    let input_h = 34.0_f32;
-                    let top_region_h = (inner_h - input_h - console_pad).max(70.0);
+                    let input_h = 28.0_f32;
+                    let header_h = 28.0_f32;
+                    let mid_gap = 10.0_f32;
+                    let log_h = (inner_h - header_h - input_h - mid_gap * 2.0).max(36.0);
 
                     let sb_col_w = 10.0_f32;
                     let content_w = (inner_w - sb_col_w).max(100.0);
-                    let header_h = 18.0_f32;
-                    let log_h = (top_region_h - header_h - console_pad).max(36.0);
+
+                    let (hdr_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(inner_w, header_h),
+                        Sense::hover(),
+                    );
+                    let tps_str = if (tps - tps.round()).abs() < 0.05 {
+                        format!(
+                            "{} TPS {:.1} mspt {} online",
+                            tps.round() as i32,
+                            mspt,
+                            online_players
+                        )
+                    } else {
+                        format!(
+                            "{:.1} TPS {:.1} mspt {} online",
+                            tps, mspt, online_players
+                        )
+                    };
+                    ui.painter().text(
+                        Pos2::new(hdr_rect.left() + 4.0, hdr_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        tps_str,
+                        font_inter(11.5),
+                        TEXT_SECONDARY,
+                    );
+
+                    let icon_btn_sz = 28.0_f32;
+                    let icon_step = 30.0_f32;
+
+                    let core_rect = Rect::from_center_size(
+                        Pos2::new(hdr_rect.right() - icon_btn_sz * 0.5, hdr_rect.center().y),
+                        Vec2::splat(icon_btn_sz),
+                    );
+                    let core_resp = ui.interact(
+                        core_rect,
+                        ui.id().with("console_core_info_btn"),
+                        Sense::click(),
+                    );
+                    handle_icon_ripple(
+                        ui.painter(),
+                        ctx,
+                        ui.id().with("console_core_ripple"),
+                        core_rect,
+                        6.0,
+                        &core_resp,
+                    );
+                    draw_server_core_icon(
+                        ui,
+                        core_rect.center(),
+                        selected_core_info.core,
+                        selected_core_icon_tex.as_ref(),
+                        if core_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        },
+                    );
+                    if core_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if core_resp.clicked() {
+                        open_core_info_req = true;
+                    }
+
+                    let folder_rect = Rect::from_center_size(
+                        Pos2::new(core_rect.center().x - icon_step, hdr_rect.center().y),
+                        Vec2::splat(icon_btn_sz),
+                    );
+                    let folder_resp = ui.interact(
+                        folder_rect,
+                        ui.id().with("console_open_folder_btn"),
+                        Sense::click(),
+                    );
+                    handle_icon_ripple(
+                        ui.painter(),
+                        ctx,
+                        ui.id().with("console_folder_ripple"),
+                        folder_rect,
+                        6.0,
+                        &folder_resp,
+                    );
+                    draw_folder_icon(
+                        ui.painter(),
+                        folder_rect.center(),
+                        if folder_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        },
+                    );
+                    if folder_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if folder_resp.clicked() {
+                        open_folder_req = true;
+                    }
+
+                    let edit_rect = Rect::from_center_size(
+                        Pos2::new(folder_rect.center().x - icon_step, hdr_rect.center().y),
+                        Vec2::splat(icon_btn_sz),
+                    );
+                    let edit_resp = ui.interact(
+                        edit_rect,
+                        ui.id().with("console_edit_server_btn"),
+                        Sense::click(),
+                    );
+                    handle_icon_ripple(
+                        ui.painter(),
+                        ctx,
+                        ui.id().with("console_edit_server_ripple"),
+                        edit_rect,
+                        6.0,
+                        &edit_resp,
+                    );
+                    draw_pencil_icon(
+                        ui.painter(),
+                        edit_rect.center(),
+                        6.8,
+                        if edit_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        },
+                        1.4,
+                    );
+                    if edit_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if edit_resp.clicked() {
+                        edit_server_req = true;
+                    }
+
+                    ui.add_space(mid_gap);
 
                     let mut content_height = log_h;
                     let mut viewport_height = log_h;
@@ -266,147 +399,14 @@ impl LocalyApp {
 
                     ui.horizontal_top(|ui| {
                         ui.set_width(inner_w);
-                        ui.set_height(top_region_h);
+                        ui.set_height(log_h);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                         ui.allocate_ui_with_layout(
-                            Vec2::new(content_w, top_region_h),
+                            Vec2::new(content_w, log_h),
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-
-                                let (hdr_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(content_w, header_h),
-                                    Sense::hover(),
-                                );
-                                let tps_str = if (tps - tps.round()).abs() < 0.05 {
-                                    format!(
-                                        "{} TPS {:.1} mspt {} online",
-                                        tps.round() as i32,
-                                        mspt,
-                                        online_players
-                                    )
-                                } else {
-                                    format!(
-                                        "{:.1} TPS {:.1} mspt {} online",
-                                        tps, mspt, online_players
-                                    )
-                                };
-                                ui.painter().text(
-                                    Pos2::new(hdr_rect.left(), hdr_rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    tps_str,
-                                    font_inter(11.5),
-                                    TEXT_SECONDARY,
-                                );
-
-                                let core_rect = Rect::from_center_size(
-                                    Pos2::new(hdr_rect.right() - 16.0, hdr_rect.center().y),
-                                    Vec2::new(24.0, 22.0),
-                                );
-                                let core_resp = ui.interact(
-                                    core_rect,
-                                    ui.id().with("console_core_info_btn"),
-                                    Sense::click(),
-                                );
-                                handle_ripple(
-                                    ui.painter(),
-                                    ctx,
-                                    ui.id().with("console_core_ripple"),
-                                    core_rect,
-                                    6.0,
-                                    &core_resp,
-                                    false,
-                                );
-                                draw_server_core_icon(
-                                    ui,
-                                    core_rect.center(),
-                                    selected_core_info.core,
-                                    selected_core_icon_tex.as_ref(),
-                                    if core_resp.hovered() {
-                                        Color32::WHITE
-                                    } else {
-                                        TEXT_SECONDARY
-                                    },
-                                );
-                                if core_resp.hovered() {
-                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if core_resp.clicked() {
-                                    open_core_info_req = true;
-                                }
-
-                                let folder_rect = Rect::from_center_size(
-                                    Pos2::new(core_rect.center().x - 28.0, hdr_rect.center().y),
-                                    Vec2::new(24.0, 22.0),
-                                );
-                                let folder_resp = ui.interact(
-                                    folder_rect,
-                                    ui.id().with("console_open_folder_btn"),
-                                    Sense::click(),
-                                );
-                                handle_ripple(
-                                    ui.painter(),
-                                    ctx,
-                                    ui.id().with("console_folder_ripple"),
-                                    folder_rect,
-                                    6.0,
-                                    &folder_resp,
-                                    false,
-                                );
-                                draw_folder_icon(
-                                    ui.painter(),
-                                    folder_rect.center(),
-                                    if folder_resp.hovered() {
-                                        Color32::WHITE
-                                    } else {
-                                        TEXT_SECONDARY
-                                    },
-                                );
-                                if folder_resp.hovered() {
-                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if folder_resp.clicked() {
-                                    open_folder_req = true;
-                                }
-
-                                let edit_rect = Rect::from_center_size(
-                                    Pos2::new(folder_rect.center().x - 28.0, hdr_rect.center().y),
-                                    Vec2::new(24.0, 22.0),
-                                );
-                                let edit_resp = ui.interact(
-                                    edit_rect,
-                                    ui.id().with("console_edit_server_btn"),
-                                    Sense::click(),
-                                );
-                                handle_ripple(
-                                    ui.painter(),
-                                    ctx,
-                                    ui.id().with("console_edit_server_ripple"),
-                                    edit_rect,
-                                    6.0,
-                                    &edit_resp,
-                                    false,
-                                );
-                                draw_pencil_icon(
-                                    ui.painter(),
-                                    edit_rect.center(),
-                                    6.8,
-                                    if edit_resp.hovered() {
-                                        Color32::WHITE
-                                    } else {
-                                        TEXT_SECONDARY
-                                    },
-                                    1.4,
-                                );
-                                if edit_resp.hovered() {
-                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if edit_resp.clicked() {
-                                    edit_server_req = true;
-                                }
-
-                                ui.add_space(console_pad);
 
                                 let mut scroll = ScrollArea::vertical()
                                     .id_salt("console_scroll")
@@ -441,7 +441,7 @@ impl LocalyApp {
                         );
 
                         let (sb_rect, sb_resp) = ui.allocate_exact_size(
-                            Vec2::new(sb_col_w, top_region_h),
+                            Vec2::new(sb_col_w, log_h),
                             Sense::click_and_drag(),
                         );
                         let max_scroll = (content_height - viewport_height).max(0.0);
@@ -538,12 +538,12 @@ impl LocalyApp {
                         }
                     });
 
-                    ui.add_space(console_pad);
+                    ui.add_space(mid_gap);
 
                     let (bar_rect, _) =
                         ui.allocate_exact_size(Vec2::new(inner_w, input_h), Sense::hover());
                     let cmd_id = egui::Id::new("console_cmd_input");
-                    let icon_hit_rect = Rect::from_min_size(bar_rect.min, Vec2::new(34.0, input_h));
+                    let icon_hit_rect = Rect::from_min_size(bar_rect.min, Vec2::splat(input_h));
 
                     if can_auto_type
                         && selected_cfg.is_some()
@@ -602,6 +602,16 @@ impl LocalyApp {
                             Sense::hover()
                         },
                     );
+                    if !is_expanded_pre && can_auto_type {
+                        handle_icon_ripple(
+                            ui.painter(),
+                            ctx,
+                            ui.id().with("console_cmd_icon_ripple"),
+                            icon_hit_rect,
+                            6.0,
+                            &bar_resp,
+                        );
+                    }
                     if can_auto_type && bar_resp.hovered() {
                         ctx.set_cursor_icon(if is_expanded_pre {
                             CursorIcon::Text
@@ -621,37 +631,35 @@ impl LocalyApp {
                         0.24,
                     ));
 
-                    let bg_w = lerp_f32(34.0, inner_w, expand_t);
+                    let bg_w = lerp_f32(input_h, inner_w, expand_t);
                     let bg_rect = Rect::from_min_size(bar_rect.min, Vec2::new(bg_w, input_h));
                     if expand_t > 0.005 {
                         let bg_alpha = (expand_t / 0.22).clamp(0.0, 1.0);
                         ui.painter().rect_filled(
                             bg_rect,
                             Rounding::same(8.0),
-                            fade_color(CONSOLE_INPUT_WHITE, bg_alpha),
+                            fade_color(Color32::from_rgb(18, 18, 18), bg_alpha),
                         );
                     }
 
-                    let idle_icon_col = if can_auto_type && bar_resp.hovered() {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_rgb(176, 176, 176)
-                    };
-                    let icon_col = Color32::from_rgb(
-                        lerp_f32(idle_icon_col.r() as f32, PANEL_BG.r() as f32, expand_t) as u8,
-                        lerp_f32(idle_icon_col.g() as f32, PANEL_BG.g() as f32, expand_t) as u8,
-                        lerp_f32(idle_icon_col.b() as f32, PANEL_BG.b() as f32, expand_t) as u8,
-                    );
-                    draw_pencil_underline_icon(
-                        ui.painter(),
-                        Pos2::new(bar_rect.left() + 17.0, bar_rect.center().y),
-                        icon_col,
-                    );
+                    let icon_alpha = 1.0 - (expand_t / 0.30).clamp(0.0, 1.0);
+                    if icon_alpha > 0.01 {
+                        let idle_icon_col = if can_auto_type && bar_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        draw_pencil_underline_icon(
+                            ui.painter(),
+                            icon_hit_rect.center(),
+                            fade_color(idle_icon_col, icon_alpha),
+                        );
+                    }
 
                     if is_expanded || expand_t > 0.04 {
                         let text_rect = Rect::from_min_max(
-                            Pos2::new(bar_rect.left() + 36.0, bar_rect.top()),
-                            Pos2::new(bar_rect.right() - 12.0, bar_rect.bottom()),
+                            Pos2::new(bar_rect.left() + 10.0, bar_rect.top()),
+                            Pos2::new(bar_rect.right() - 10.0, bar_rect.bottom()),
                         );
                         let mut child_ui = ui.new_child(
                             egui::UiBuilder::new()
@@ -661,9 +669,9 @@ impl LocalyApp {
                         child_ui.set_clip_rect(bg_rect.intersect(ui.clip_rect()));
                         {
                             let v = child_ui.visuals_mut();
-                            v.selection.bg_fill = Color32::from_rgba_unmultiplied(7, 7, 7, 36);
+                            v.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 36);
                             v.selection.stroke = Stroke::NONE;
-                            v.text_cursor.stroke = Stroke::new(1.5_f32, PANEL_BG);
+                            v.text_cursor.stroke = Stroke::new(1.5_f32, Color32::WHITE);
                             v.widgets.inactive.bg_stroke = Stroke::NONE;
                             v.widgets.hovered.bg_stroke = Stroke::NONE;
                             v.widgets.active.bg_stroke = Stroke::NONE;
@@ -675,8 +683,8 @@ impl LocalyApp {
                                 .id(cmd_id)
                                 .frame(false)
                                 .vertical_align(Align::Center)
-                                .font(font_inter(13.5))
-                                .text_color(fade_color(PANEL_BG, expand_t)),
+                                .font(font_inter(13.0))
+                                .text_color(fade_color(TEXT_PRIMARY, expand_t)),
                         );
 
                         if resp.has_focus() {
