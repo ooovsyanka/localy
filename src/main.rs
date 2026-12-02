@@ -11,9 +11,9 @@ use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, Viewpo
 use std::sync::Arc;
 use ui::LocalyApp;
 
-const UNBOUNDED_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Unbounded-Medium.ttf");
-const UNBOUNDED_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Unbounded-SemiBold.ttf");
 const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 const MONTSERRAT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Montserrat-Medium.ttf");
 const JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
@@ -49,17 +49,16 @@ fn setup_fonts(ctx: &egui::Context) {
     fonts
         .font_data
         .insert("inter".to_owned(), FontData::from_static(INTER_REGULAR));
+    fonts
+        .font_data
+        .insert("inter_medium".to_owned(), FontData::from_static(INTER_MEDIUM));
+    fonts.font_data.insert(
+        "inter_semibold".to_owned(),
+        FontData::from_static(INTER_SEMIBOLD),
+    );
     fonts.font_data.insert(
         "montserrat".to_owned(),
         FontData::from_static(MONTSERRAT_MEDIUM),
-    );
-    fonts.font_data.insert(
-        "unbounded_medium".to_owned(),
-        FontData::from_static(UNBOUNDED_MEDIUM),
-    );
-    fonts.font_data.insert(
-        "unbounded_semibold".to_owned(),
-        FontData::from_static(UNBOUNDED_SEMIBOLD),
     );
     fonts.font_data.insert(
         "jetbrains_mono".to_owned(),
@@ -68,7 +67,7 @@ fn setup_fonts(ctx: &egui::Context) {
 
     fonts.families.insert(
         FontFamily::Proportional,
-        vec!["inter".to_owned(), "montserrat".to_owned()],
+        vec!["inter".to_owned(), "inter_medium".to_owned()],
     );
     fonts.families.insert(
         FontFamily::Monospace,
@@ -76,19 +75,19 @@ fn setup_fonts(ctx: &egui::Context) {
     );
     fonts.families.insert(
         FontFamily::Name("unbounded".into()),
-        vec!["unbounded_medium".to_owned(), "inter".to_owned()],
+        vec!["inter_medium".to_owned(), "inter".to_owned()],
     );
     fonts.families.insert(
         FontFamily::Name("unbounded_bold".into()),
-        vec!["unbounded_semibold".to_owned(), "inter".to_owned()],
+        vec!["inter_semibold".to_owned(), "inter_medium".to_owned()],
     );
     fonts.families.insert(
         FontFamily::Name("montserrat".into()),
-        vec!["montserrat".to_owned(), "inter".to_owned()],
+        vec!["montserrat".to_owned(), "inter_medium".to_owned()],
     );
     fonts.families.insert(
         FontFamily::Name("inter".into()),
-        vec!["inter".to_owned(), "montserrat".to_owned()],
+        vec!["inter".to_owned(), "inter_medium".to_owned()],
     );
 
     ctx.set_fonts(fonts);

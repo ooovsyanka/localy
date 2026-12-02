@@ -129,9 +129,9 @@ pub fn paint_ripples_for(
         }
 
         let fill = if ripple.light_surface {
-            Color32::from_rgba_unmultiplied(0, 0, 0, (7.0 * alpha_factor) as u8)
+            Color32::from_rgba_unmultiplied(150, 150, 150, (9.0 * alpha_factor).round() as u8)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, (6.0 * alpha_factor) as u8)
+            Color32::from_rgba_unmultiplied(96, 96, 96, (5.0 * alpha_factor).round() as u8)
         };
 
         painter.add(egui::Shape::convex_polygon(clipped, fill, Stroke::NONE));

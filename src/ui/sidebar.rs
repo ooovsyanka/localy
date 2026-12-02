@@ -1,19 +1,19 @@
 use super::dialogs::DeleteConfirmModal;
 use super::icons::{
-    draw_pencil_icon, draw_plus_icon, draw_sidebar_badge_icon, draw_trash_icon,
+    draw_external_arrow_icon, draw_plus_icon, draw_sidebar_badge_icon, draw_trash_icon,
 };
 use super::ripple::{handle_ripple, paint_ripples_for, trigger_ripple};
 use super::theme::{
-    fade_color, font_inter, font_unbounded_bold, lerp_f32, ACCENT_DANGER, CARD_BG, CARD_BG_HOVER,
-    CARD_BG_SELECTED, DOT_GRAY, DOT_GREEN, DOT_ORANGE, DOT_RED, PANEL_BG, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    ease_out_cubic, fade_color, font_inter, font_unbounded_bold, lerp_f32, ACCENT_DANGER, CARD_BG,
+    CARD_BG_HOVER, CARD_BG_SELECTED, DOT_GRAY, DOT_GREEN, DOT_ORANGE, DOT_RED, PANEL_BG,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use super::widgets::truncate_text;
 use super::LocalyApp;
 use crate::server::ServerStatus;
 use eframe::egui::{
     self, scroll_area::ScrollBarVisibility, Align, Align2, Color32, CursorIcon, Frame, Layout,
-    Margin, Pos2, Rect, Rounding, ScrollArea, Sense, Stroke, Vec2,
+    Margin, Pos2, Rect, Rounding, ScrollArea, Sense, Vec2,
 };
 
 impl LocalyApp {
@@ -27,7 +27,6 @@ impl LocalyApp {
         height: f32,
     ) {
         let mut clicked_server: Option<String> = None;
-        let mut edit_server_req: Option<String> = None;
         let mut delete_server_req: Option<String> = None;
         let mut open_new_server_req = false;
         let mut open_create_req = false;
@@ -68,15 +67,15 @@ impl LocalyApp {
                             );
                         }
 
-                        let toggle_size = 26.0_f32;
+                        let btn_sz = 24.0_f32;
                         let toggle_cx = lerp_f32(
                             hdr_rect.center().x,
-                            hdr_rect.right() - toggle_size * 0.5,
+                            hdr_rect.right() - btn_sz * 0.5,
                             open_t,
                         );
                         let toggle_rect = Rect::from_center_size(
                             Pos2::new(toggle_cx, hdr_rect.center().y),
-                            Vec2::splat(toggle_size),
+                            Vec2::splat(btn_sz),
                         );
                         let toggle_resp = ui.interact(
                             toggle_rect,
@@ -98,7 +97,7 @@ impl LocalyApp {
                             if toggle_resp.hovered() {
                                 Color32::WHITE
                             } else {
-                                Color32::from_rgb(148, 148, 148)
+                                TEXT_SECONDARY
                             },
                         );
                         if toggle_resp.hovered() {
@@ -108,10 +107,96 @@ impl LocalyApp {
                             toggle_collapse_req = true;
                         }
 
+                        if content_alpha > 0.01 {
+                            let icon_gap = 25.0_f32;
+                            let plus_rect = Rect::from_center_size(
+                                Pos2::new(toggle_cx - icon_gap, hdr_rect.center().y),
+                                Vec2::splat(btn_sz),
+                            );
+                            let plus_resp = ui.interact(
+                                plus_rect,
+                                ui.id().with("sidebar_new_srv_btn"),
+                                if open_t > 0.7 {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                },
+                            );
+                            if open_t > 0.7 {
+                                handle_ripple(
+                                    ui.painter(),
+                                    ctx,
+                                    ui.id().with("sidebar_new_srv_ripple"),
+                                    plus_rect,
+                                    6.0,
+                                    &plus_resp,
+                                    false,
+                                );
+                            }
+                            let plus_col = if open_t > 0.7 && plus_resp.hovered() {
+                                Color32::WHITE
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            draw_plus_icon(
+                                ui.painter(),
+                                plus_rect.center(),
+                                5.0,
+                                1.5,
+                                fade_color(plus_col, content_alpha),
+                            );
+                            if open_t > 0.7 && plus_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if open_t > 0.7 && plus_resp.clicked() {
+                                open_new_server_req = true;
+                            }
+
+                            let import_rect = Rect::from_center_size(
+                                Pos2::new(toggle_cx - icon_gap * 2.0, hdr_rect.center().y),
+                                Vec2::splat(btn_sz),
+                            );
+                            let import_resp = ui.interact(
+                                import_rect,
+                                ui.id().with("sidebar_import_srv_btn"),
+                                if open_t > 0.7 {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                },
+                            );
+                            if open_t > 0.7 {
+                                handle_ripple(
+                                    ui.painter(),
+                                    ctx,
+                                    ui.id().with("sidebar_add_btn_ripple"),
+                                    import_rect,
+                                    6.0,
+                                    &import_resp,
+                                    false,
+                                );
+                            }
+                            let import_col = if open_t > 0.7 && import_resp.hovered() {
+                                Color32::WHITE
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            draw_external_arrow_icon(
+                                ui.painter(),
+                                import_rect.center(),
+                                fade_color(import_col, content_alpha),
+                            );
+                            if open_t > 0.7 && import_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if open_t > 0.7 && import_resp.clicked() {
+                                open_create_req = true;
+                            }
+                        }
+
                         ui.add_space(10.0);
 
-                        let bottom_btn_h = 34.0_f32;
-                        let list_h = (inner_h - header_h - 10.0 - bottom_btn_h).max(40.0);
+                        let list_h = (inner_h - header_h - 10.0).max(40.0);
                         let (list_rect, _) =
                             ui.allocate_exact_size(Vec2::new(inner_w, list_h), Sense::hover());
 
@@ -152,7 +237,7 @@ impl LocalyApp {
                                             .unwrap_or(ServerStatus::Stopped);
 
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(fixed_card_w, 54.0),
+                                            Vec2::new(fixed_card_w, 52.0),
                                             if interactive {
                                                 Sense::click()
                                             } else {
@@ -160,34 +245,31 @@ impl LocalyApp {
                                             },
                                         );
 
-                                        let icon_sz = 26.0_f32;
-                                        let edit_rect = Rect::from_center_size(
-                                            Pos2::new(rect.right() - 22.0, rect.center().y),
-                                            Vec2::splat(icon_sz),
-                                        );
                                         let trash_rect = Rect::from_center_size(
-                                            Pos2::new(rect.right() - 50.0, rect.center().y),
-                                            Vec2::splat(icon_sz),
+                                            Pos2::new(rect.right() - 22.0, rect.center().y),
+                                            Vec2::splat(26.0),
                                         );
 
                                         let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-                                        let hover_edit = interactive
-                                            && pointer_pos
-                                                .map(|p| edit_rect.contains(p))
-                                                .unwrap_or(false);
-                                        let hover_trash = interactive
+                                        let hovered = interactive && resp.hovered();
+                                        let hover_trash = hovered
                                             && pointer_pos
                                                 .map(|p| trash_rect.contains(p))
                                                 .unwrap_or(false);
 
-                                        let hovered = interactive && resp.hovered();
+                                        let trash_vis = ease_out_cubic(ctx.animate_bool_with_time(
+                                            ui.id().with(("srv_trash_vis", &srv.id)),
+                                            hovered,
+                                            0.16,
+                                        ));
+
                                         let bg = if is_selected {
-                                            if hovered && !hover_edit && !hover_trash {
+                                            if hovered && !hover_trash {
                                                 CARD_BG_HOVER
                                             } else {
                                                 CARD_BG_SELECTED
                                             }
-                                        } else if hovered && !hover_edit && !hover_trash {
+                                        } else if hovered && !hover_trash {
                                             CARD_BG_HOVER
                                         } else {
                                             CARD_BG
@@ -204,7 +286,6 @@ impl LocalyApp {
                                         if interactive
                                             && resp.is_pointer_button_down_on()
                                             && ctx.input(|i| i.pointer.primary_pressed())
-                                            && !hover_edit
                                             && !hover_trash
                                         {
                                             let origin = resp
@@ -229,50 +310,37 @@ impl LocalyApp {
                                             ServerStatus::Stopped => DOT_GRAY,
                                         };
                                         ui.painter().circle_filled(
-                                            Pos2::new(rect.left() + 18.0, rect.center().y),
-                                            5.8,
+                                            Pos2::new(rect.left() + 17.0, rect.center().y),
+                                            3.4,
                                             fade_color(dot_color, content_alpha),
                                         );
 
-                                        let name_font = font_unbounded_bold(16.0);
-                                        let max_text_w = (rect.width() - 102.0).max(40.0);
+                                        let name_font = font_unbounded_bold(15.5);
+                                        let max_text_w = (rect.width() - 68.0).max(40.0);
                                         let display_name =
                                             truncate_text(ui, &srv.name, &name_font, max_text_w);
                                         ui.painter().text(
-                                            Pos2::new(rect.left() + 34.0, rect.center().y),
+                                            Pos2::new(rect.left() + 31.0, rect.center().y),
                                             Align2::LEFT_CENTER,
                                             display_name,
                                             name_font,
                                             fade_color(TEXT_PRIMARY, content_alpha),
                                         );
 
-                                        draw_trash_icon(
-                                            ui.painter(),
-                                            trash_rect.center(),
-                                            fade_color(
-                                                if hover_trash {
-                                                    ACCENT_DANGER
-                                                } else {
-                                                    Color32::from_rgb(168, 168, 168)
-                                                },
-                                                content_alpha,
-                                            ),
-                                        );
-
-                                        draw_pencil_icon(
-                                            ui.painter(),
-                                            edit_rect.center(),
-                                            5.5,
-                                            fade_color(
-                                                if hover_edit {
-                                                    Color32::WHITE
-                                                } else {
-                                                    Color32::from_rgb(168, 168, 168)
-                                                },
-                                                content_alpha,
-                                            ),
-                                            1.35,
-                                        );
+                                        if trash_vis > 0.01 {
+                                            draw_trash_icon(
+                                                ui.painter(),
+                                                trash_rect.center(),
+                                                fade_color(
+                                                    if hover_trash {
+                                                        ACCENT_DANGER
+                                                    } else {
+                                                        Color32::from_rgb(168, 168, 168)
+                                                    },
+                                                    content_alpha * trash_vis,
+                                                ),
+                                            );
+                                        }
 
                                         if hovered {
                                             ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -282,8 +350,6 @@ impl LocalyApp {
                                             if let Some(pos) = resp.interact_pointer_pos() {
                                                 if trash_rect.contains(pos) {
                                                     delete_server_req = Some(srv.id.clone());
-                                                } else if edit_rect.contains(pos) {
-                                                    edit_server_req = Some(srv.id.clone());
                                                 } else {
                                                     clicked_server = Some(srv.id.clone());
                                                 }
@@ -293,100 +359,6 @@ impl LocalyApp {
                                         }
                                     }
                                 });
-                        }
-
-                        let (btn_row_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(inner_w, bottom_btn_h),
-                            Sense::hover(),
-                        );
-                        let cx = btn_row_rect.center().x;
-                        let cy = btn_row_rect.center().y;
-                        let spread = 17.0_f32 * open_t;
-
-                        if content_alpha > 0.01 {
-                            let plus_rect = Rect::from_center_size(
-                                Pos2::new(cx - spread, cy),
-                                Vec2::new(28.0, 26.0),
-                            );
-                            let plus_resp = ui.interact(
-                                plus_rect,
-                                ui.id().with("sidebar_new_srv_btn"),
-                                if open_t > 0.5 {
-                                    Sense::click()
-                                } else {
-                                    Sense::hover()
-                                },
-                            );
-                            if open_t > 0.5 {
-                                handle_ripple(
-                                    ui.painter(),
-                                    ctx,
-                                    ui.id().with("sidebar_new_srv_ripple"),
-                                    plus_rect,
-                                    6.0,
-                                    &plus_resp,
-                                    false,
-                                );
-                            }
-                            let plus_col = if open_t > 0.5 && plus_resp.hovered() {
-                                Color32::WHITE
-                            } else {
-                                Color32::from_rgb(205, 205, 205)
-                            };
-                            draw_plus_icon(
-                                ui.painter(),
-                                plus_rect.center(),
-                                5.5,
-                                1.6,
-                                fade_color(plus_col, content_alpha),
-                            );
-                            if open_t > 0.5 && plus_resp.hovered() {
-                                ctx.set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if open_t > 0.5 && plus_resp.clicked() {
-                                open_new_server_req = true;
-                            }
-                        }
-
-                        let bars_rect = Rect::from_center_size(
-                            Pos2::new(cx + spread, cy),
-                            Vec2::new(inner_w.min(28.0), 26.0),
-                        );
-                        let bars_resp = ui.interact(
-                            bars_rect,
-                            ui.id().with("sidebar_import_srv_btn"),
-                            Sense::click(),
-                        );
-                        handle_ripple(
-                            ui.painter(),
-                            ctx,
-                            ui.id().with("sidebar_add_btn_ripple"),
-                            bars_rect,
-                            6.0,
-                            &bars_resp,
-                            false,
-                        );
-                        let line_color = if bars_resp.hovered() {
-                            Color32::WHITE
-                        } else {
-                            Color32::from_rgb(205, 205, 205)
-                        };
-                        let bcx = bars_rect.center().x;
-                        let half_w = 6.5;
-                        for dy in [-4.0_f32, 0.0, 4.0] {
-                            ui.painter().line_segment(
-                                [
-                                    Pos2::new(bcx - half_w, cy + dy),
-                                    Pos2::new(bcx + half_w, cy + dy),
-                                ],
-                                Stroke::new(1.6_f32, line_color),
-                            );
-                        }
-                        if bars_resp.hovered() {
-                            ctx.set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if bars_resp.clicked() {
-                            open_create_req = true;
                         }
                     },
                 );
@@ -401,16 +373,13 @@ impl LocalyApp {
             self.history_index = None;
             self.console_stick_bottom = true;
         }
-        if let Some(id) = edit_server_req {
-            self.open_server_editor(&id, ctx);
-        }
         if let Some(id) = delete_server_req {
             if let Some(srv) = self.config.servers.iter().find(|s| s.id == id) {
-                self.delete_confirm_modal = Some(DeleteConfirmModal {
-                    server_id: srv.id.clone(),
-                    folder: srv.folder.clone(),
-                    fade_start: ctx.input(|i| i.time),
-                });
+                self.delete_confirm_modal = Some(DeleteConfirmModal::new(
+                    srv.id.clone(),
+                    srv.folder.clone(),
+                    ctx.input(|i| i.time),
+                ));
                 ctx.request_repaint();
             }
         }

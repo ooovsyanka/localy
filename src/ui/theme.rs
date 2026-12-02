@@ -73,6 +73,24 @@ pub fn modal_fade_alpha(ctx: &egui::Context, start_time: f64) -> f32 {
     ease_out_cubic((elapsed / MODAL_FADE_DURATION).clamp(0.0, 1.0))
 }
 
+pub fn modal_visibility_alpha(
+    ctx: &egui::Context,
+    fade_start: f64,
+    closing_start: Option<f64>,
+) -> (f32, bool) {
+    let now = ctx.input(|i| i.time);
+    if let Some(t0) = closing_start {
+        let elapsed = ((now - t0) as f32).max(0.0);
+        if elapsed >= MODAL_FADE_DURATION {
+            return (0.0, true);
+        }
+        ctx.request_repaint();
+        let a = 1.0 - ease_out_cubic((elapsed / MODAL_FADE_DURATION).clamp(0.0, 1.0));
+        return (a, false);
+    }
+    (modal_fade_alpha(ctx, fade_start), false)
+}
+
 pub fn cover_crop_uv(box_size: Vec2, img_aspect: f32) -> Rect {
     let box_aspect = box_size.x / box_size.y.max(1.0);
     let aspect = img_aspect.max(0.01);

@@ -3,7 +3,7 @@ use super::icons::{
 };
 use super::ripple::handle_ripple;
 use super::theme::{
-    cover_crop_uv, ease_out_cubic, font_inter, font_montserrat, font_unbounded, lerp_f32,
+    cover_crop_uv, ease_out_cubic, font_inter, font_montserrat, font_unbounded_bold, lerp_f32,
     load_texture_from_path, ACCENT_DANGER, BTN_BG, BTN_BG_ACTIVE, BTN_BG_HOVER, TEXT_MUTED,
     TEXT_PRIMARY,
 };
@@ -249,7 +249,7 @@ pub fn draw_action_button(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        font_unbounded(16.0),
+        font_unbounded_bold(15.5),
         text_color,
     );
 
