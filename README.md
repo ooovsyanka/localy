@@ -34,11 +34,7 @@ cargo build --release
 
 Готовый автономный бинарник собирается в `target/release/localy.exe`.
 
-## Code Signing Policy
+## Лицензия
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Committers, reviewers, and approvers**: [@ooovsyanka](https://github.com/ooovsyanka)
-- **Privacy**: `localy` does not collect, store, or transmit any personal user data or telemetry. Network requests are made solely to fetch Minecraft server core builds and check for application updates on GitHub Releases.
-- **License**: [GNU General Public License v3.0](LICENSE)
+[GNU General Public License v3.0](LICENSE)
 
