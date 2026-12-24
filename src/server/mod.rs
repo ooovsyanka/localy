@@ -56,6 +56,10 @@ pub enum JavaIssue {
         server_id: Option<String>,
         recommended: u32,
     },
+    Arch32Bit {
+        server_id: Option<String>,
+        recommended: u32,
+    },
 }
 
 impl JavaIssue {
@@ -64,6 +68,7 @@ impl JavaIssue {
             JavaIssue::Missing { recommended, .. } => recommended,
             JavaIssue::Outdated { required, .. } => required,
             JavaIssue::TooNew { recommended, .. } => recommended,
+            JavaIssue::Arch32Bit { recommended, .. } => recommended,
         }
     }
 
@@ -71,7 +76,8 @@ impl JavaIssue {
         match self {
             JavaIssue::Missing { server_id, .. }
             | JavaIssue::Outdated { server_id, .. }
-            | JavaIssue::TooNew { server_id, .. } => server_id.as_deref(),
+            | JavaIssue::TooNew { server_id, .. }
+            | JavaIssue::Arch32Bit { server_id, .. } => server_id.as_deref(),
         }
     }
 }
@@ -88,6 +94,7 @@ pub struct ServerRuntime {
     pub logs: VecDeque<LogLine>,
     pub online_players: u32,
     pub max_players: u32,
+    pub server_port: u16,
     pub tps: f32,
     pub mspt: f32,
     pub pid: Option<u32>,
@@ -109,6 +116,7 @@ impl Default for ServerRuntime {
             logs: VecDeque::new(),
             online_players: 0,
             max_players: 20,
+            server_port: 25565,
             tps: 0.0,
             mspt: 0.0,
             pid: None,
@@ -160,7 +168,8 @@ impl ServerManager {
             .entry(cfg.id.clone())
             .or_insert_with(|| {
                 let mut rt = ServerRuntime::default();
-                let (_, max_p) = read_server_properties_info(Path::new(&cfg.folder));
+                let (port, max_p) = read_server_properties_info(Path::new(&cfg.folder));
+                rt.server_port = port;
                 rt.max_players = max_p;
                 Arc::new(Mutex::new(rt))
             })
@@ -172,9 +181,10 @@ impl ServerManager {
     }
 
     pub fn refresh_max_players(&mut self, cfg: &ServerConfig) {
-        let (_, max_p) = read_server_properties_info(Path::new(&cfg.folder));
+        let (port, max_p) = read_server_properties_info(Path::new(&cfg.folder));
         if let Some(rt_arc) = self.runtimes.get(&cfg.id) {
             if let Ok(mut rt) = rt_arc.lock() {
+                rt.server_port = port;
                 rt.max_players = max_p;
             }
         }
@@ -351,30 +361,28 @@ impl ServerManager {
             let Some(rt_arc) = self.runtimes.get(&cfg.id).cloned() else {
                 continue;
             };
-            let should_ping = rt_arc
+            let ping_target = rt_arc
                 .lock()
-                .map(|mut rt| {
+                .ok()
+                .and_then(|mut rt| {
                     if rt.status == ServerStatus::Running
                         && !rt.slp_in_flight
                         && now.duration_since(rt.last_slp_check) >= Duration::from_secs(3)
                     {
                         rt.slp_in_flight = true;
                         rt.last_slp_check = now;
-                        true
+                        Some(rt.server_port)
                     } else {
-                        false
+                        None
                     }
-                })
-                .unwrap_or(false);
+                });
 
-            if !should_ping {
+            let Some(port) = ping_target else {
                 continue;
-            }
+            };
 
-            let folder = cfg.folder.clone();
             let ctx_clone = ctx.clone();
             thread::spawn(move || {
-                let (port, prop_max) = read_server_properties_info(Path::new(&folder));
                 let start = Instant::now();
                 let ping_res = slp::ping_localhost(port);
                 let ping_ms = start.elapsed().as_secs_f32() * 1000.0;
@@ -402,13 +410,34 @@ impl ServerManager {
                                 };
                             }
                         }
-                    } else if rt.max_players == 0 {
-                        rt.max_players = prop_max;
                     }
                 }
                 ctx_clone.request_repaint();
             });
         }
+    }
+
+    pub fn next_slp_poll_delay(&self, servers: &[ServerConfig]) -> Option<Duration> {
+        let now = Instant::now();
+        let interval = Duration::from_secs(3);
+        let mut soonest: Option<Duration> = None;
+        for cfg in servers {
+            let Some(rt_arc) = self.runtimes.get(&cfg.id) else {
+                continue;
+            };
+            if let Ok(rt) = rt_arc.lock() {
+                if rt.status == ServerStatus::Running {
+                    let rem = interval
+                        .saturating_sub(now.duration_since(rt.last_slp_check))
+                        .max(Duration::from_millis(200));
+                    soonest = Some(match soonest {
+                        Some(prev) => prev.min(rem),
+                        None => rem,
+                    });
+                }
+            }
+        }
+        soonest
     }
 
     pub fn shutdown_all(&self) {
@@ -484,7 +513,8 @@ fn start_server_with_runtime(
         if !matches!(rt.status, ServerStatus::Stopped | ServerStatus::Restarting) {
             return;
         }
-        let (_, max_p) = read_server_properties_info(Path::new(&cfg.folder));
+        let (port, max_p) = read_server_properties_info(Path::new(&cfg.folder));
+        rt.server_port = port;
         rt.max_players = max_p;
         rt.online_players = 0;
         rt.pending_restart = false;
@@ -751,6 +781,7 @@ fn read_stream<R: std::io::Read>(
 ) {
     let mut reader = BufReader::new(stream);
     let mut raw_buf = Vec::with_capacity(256);
+    let mut last_repaint = Instant::now() - Duration::from_secs(1);
 
     loop {
         raw_buf.clear();
@@ -833,10 +864,17 @@ fn read_stream<R: std::io::Read>(
 
                     rt.push_log_with_spans(clean, level, spans_opt);
                 }
-                ctx.request_repaint();
+                let now = Instant::now();
+                if now.duration_since(last_repaint) >= Duration::from_millis(33) {
+                    last_repaint = now;
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
             }
         }
     }
+    ctx.request_repaint();
 }
 
 fn looks_like_auto_fix_prompt(line: &str) -> bool {
@@ -1024,6 +1062,16 @@ fn detect_java_issue(
     }
     let fallback_rec = mc_version.map(recommended_java_for_mc_version).unwrap_or(21);
 
+    let is_arch_32 = lower.contains("could not reserve enough space for")
+        || (lower.contains("invalid maximum heap size")
+            && lower.contains("exceeds the maximum representable size"));
+    if is_arch_32 {
+        return Some(JavaIssue::Arch32Bit {
+            server_id: server_id.map(|s| s.to_string()),
+            recommended: fallback_rec,
+        });
+    }
+
     let is_too_new = lower.contains("appclassloader cannot be cast to")
         || lower.contains("unsupported class file major version")
         || lower.contains("inaccessibleobjectexception")
@@ -1195,6 +1243,17 @@ mod tests {
         assert_eq!(
             detect_java_issue("[12:00:00 WARN]: Paper will require Java 21 in the future", None, None),
             None
+        );
+        assert_eq!(
+            detect_java_issue(
+                "Could not reserve enough space for 2097152KB object heap",
+                None,
+                Some("1.21.4")
+            ),
+            Some(JavaIssue::Arch32Bit {
+                server_id: None,
+                recommended: 21
+            })
         );
         let too_new = "java.lang.ClassCastException: class jdk.internal.loader.ClassLoaders$AppClassLoader cannot be cast to class java.net.URLClassLoader";
         assert_eq!(

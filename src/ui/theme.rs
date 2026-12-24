@@ -90,6 +90,30 @@ pub fn modal_visibility_alpha(
     (modal_fade_alpha(ctx, fade_start), false)
 }
 
+pub fn clicked_outside_rect(ctx: &egui::Context, card_rect: Rect, open_time: f64) -> bool {
+    let now = ctx.input(|i| i.time);
+    if (now - open_time) < 0.08 {
+        return false;
+    }
+    ctx.input(|i| {
+        if !i.pointer.primary_released() {
+            return false;
+        }
+        let origin_out = i
+            .pointer
+            .press_origin()
+            .map(|p| !card_rect.contains(p))
+            .unwrap_or(false);
+        let release_out = i
+            .pointer
+            .interact_pos()
+            .or_else(|| i.pointer.latest_pos())
+            .map(|p| !card_rect.contains(p))
+            .unwrap_or(false);
+        origin_out && release_out
+    })
+}
+
 pub fn cover_crop_uv(box_size: Vec2, img_aspect: f32) -> Rect {
     let box_aspect = box_size.x / box_size.y.max(1.0);
     let aspect = img_aspect.max(0.01);
@@ -114,7 +138,7 @@ pub fn load_texture_from_path(ctx: &egui::Context, path: &Path) -> Option<(Textu
     }
     let aspect = orig_w as f32 / orig_h as f32;
     let resized = if orig_w > 1200 || orig_h > 480 {
-        dyn_img.resize(1200, 480, image::imageops::FilterType::Triangle)
+        dyn_img.resize(1200, 480, image::imageops::FilterType::CatmullRom)
     } else {
         dyn_img
     };

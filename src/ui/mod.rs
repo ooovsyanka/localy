@@ -14,7 +14,7 @@ use crate::config::{
     ServerCore,
 };
 use crate::cores::{catalog_entry, CoreKind};
-use crate::server::{ServerManager, ServerStatus};
+use crate::server::ServerManager;
 use crate::updater::{check_for_update, UpdateInfo};
 use console::ConsoleGalleyCache;
 use core_library::{load_core_small_icon_texture, CoreLibraryModal, CoreLibraryOutcome};
@@ -51,10 +51,13 @@ pub struct LocalyApp {
     delete_confirm_modal: Option<DeleteConfirmModal>,
     update_modal: Option<UpdateModalState>,
     update_check_rx: Option<Arc<Mutex<Option<Option<UpdateInfo>>>>>,
+    modal_extra_alpha: f32,
     banner_cache: HashMap<String, Option<(TextureHandle, f32)>>,
     core_cache: HashMap<String, CoreInfo>,
     core_icon_cache: HashMap<ServerCore, Option<TextureHandle>>,
+    core_icon_ppp_bits: u32,
     console_cache: ConsoleGalleyCache,
+    last_metrics_text: HashMap<String, String>,
     sidebar_collapsed: bool,
     sidebar_open_val: f32,
     sidebar_anim_from: f32,
@@ -102,10 +105,13 @@ impl LocalyApp {
             delete_confirm_modal: None,
             update_modal: None,
             update_check_rx: Some(update_rx),
+            modal_extra_alpha: 1.0,
             banner_cache: HashMap::new(),
             core_cache: HashMap::new(),
             core_icon_cache: HashMap::new(),
+            core_icon_ppp_bits: 0,
             console_cache: ConsoleGalleyCache::default(),
+            last_metrics_text: HashMap::new(),
             sidebar_collapsed: false,
             sidebar_open_val: 1.0,
             sidebar_anim_from: 1.0,
@@ -169,8 +175,19 @@ impl LocalyApp {
     }
 
     fn draw_non_top_modals(&mut self, ctx: &egui::Context) {
+        let modal_blocked = self.java_modal.is_some();
         if let Some(mut lib) = self.core_library_modal.take() {
-            match lib.show(ctx) {
+            if self.core_info_modal.is_some() {
+                self.draw_core_info_modal(ctx);
+            }
+            if lib.is_new_server_mode() && self.server_modal.is_some() {
+                let lib_alpha = lib.current_alpha(ctx);
+                if lib_alpha < 0.995 {
+                    self.modal_extra_alpha = 1.0 - lib_alpha;
+                    self.draw_server_modal(ctx);
+                }
+            }
+            match lib.show(ctx, modal_blocked) {
                 CoreLibraryOutcome::KeepOpen => {
                     self.core_library_modal = Some(lib);
                 }
@@ -239,14 +256,19 @@ impl LocalyApp {
                             server_id,
                             recommended,
                         },
-                        ctx.input(|i| i.time) - 1.0,
+                        ctx.input(|i| i.time),
                     ));
                     ctx.request_repaint();
                 }
             }
         } else if self.core_info_modal.is_some() {
             self.draw_core_info_modal(ctx);
-        } else if self.presets_modal.is_some() {
+        } else if let Some(ref p) = self.presets_modal {
+            let p_alpha = p.current_alpha(ctx);
+            if p_alpha < 0.995 && self.server_modal.is_some() {
+                self.modal_extra_alpha = 1.0 - p_alpha;
+                self.draw_server_modal(ctx);
+            }
             self.draw_presets_modal(ctx);
         } else {
             self.draw_server_modal(ctx);
@@ -308,6 +330,11 @@ impl LocalyApp {
         ctx: &egui::Context,
         core: ServerCore,
     ) -> Option<TextureHandle> {
+        let ppp_bits = ctx.pixels_per_point().to_bits();
+        if self.core_icon_ppp_bits != ppp_bits {
+            self.core_icon_cache.clear();
+            self.core_icon_ppp_bits = ppp_bits;
+        }
         if let Some(cached) = self.core_icon_cache.get(&core) {
             return cached.clone();
         }
@@ -321,20 +348,13 @@ impl LocalyApp {
             ServerCore::Minestom => Some(CoreKind::Minestom),
             ServerCore::Quilt => Some(CoreKind::Quilt),
             ServerCore::NeoForge => Some(CoreKind::NeoForge),
+            ServerCore::Velocity => Some(CoreKind::Velocity),
+            ServerCore::BungeeCord => Some(CoreKind::BungeeCord),
             _ => None,
         };
         let loaded = kind_opt.and_then(|k| load_core_small_icon_texture(ctx, catalog_entry(k)));
         self.core_icon_cache.insert(core, loaded.clone());
         loaded
-    }
-
-    fn get_or_detect_core_info(&mut self, cfg: &ServerConfig) -> CoreInfo {
-        if let Some(info) = self.core_cache.get(&cfg.id) {
-            return info.clone();
-        }
-        let info = detect_server_core_info_for_config(cfg);
-        self.core_cache.insert(cfg.id.clone(), info.clone());
-        info
     }
 
     fn is_folder_already_imported(&self, folder: &Path, ignore_server_id: Option<&str>) -> bool {
@@ -408,6 +428,7 @@ impl LocalyApp {
         self.manager.remove_server(server_id);
         self.core_cache.remove(server_id);
         self.command_history.remove(server_id);
+        self.last_metrics_text.remove(server_id);
         self.config.servers.retain(|s| s.id != server_id);
         if let Some(img) = removed_img {
             let still_used = self
@@ -452,14 +473,8 @@ impl eframe::App for LocalyApp {
             self.java_modal = Some(JavaModalState::new(issue, ctx.input(|i| i.time)));
         }
 
-        let any_active = self.config.servers.iter().any(|s| {
-            self.manager
-                .get_runtime(&s.id)
-                .and_then(|rt| rt.lock().ok().map(|r| r.status != ServerStatus::Stopped))
-                .unwrap_or(false)
-        });
-        if any_active {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        if let Some(delay) = self.manager.next_slp_poll_delay(&self.config.servers) {
+            ctx.request_repaint_after(delay);
         }
 
         let open_t = self.update_sidebar_anim(ctx);
@@ -532,11 +547,24 @@ impl eframe::App for LocalyApp {
             self.draw_update_modal(ctx);
         } else if self.delete_confirm_modal.is_some() {
             self.draw_delete_confirm_modal(ctx);
-        } else if self.java_modal.is_some() {
-            self.draw_java_modal(ctx);
-            if self.java_modal.is_none() {
-                self.draw_non_top_modals(ctx);
+        } else if let Some(ref jm) = self.java_modal {
+            let j_alpha = jm.current_alpha(ctx);
+            self.draw_non_top_modals(ctx);
+            if j_alpha > 0.005 {
+                let screen = ctx.screen_rect();
+                egui::Area::new(egui::Id::new("java_modal_parent_dim"))
+                    .fixed_pos(screen.min)
+                    .order(egui::Order::Tooltip)
+                    .show(ctx, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                        ui.painter().rect_filled(
+                            rect,
+                            Rounding::ZERO,
+                            Color32::from_rgba_unmultiplied(0, 0, 0, (175.0 * j_alpha) as u8),
+                        );
+                    });
             }
+            self.draw_java_modal(ctx);
         } else {
             self.draw_non_top_modals(ctx);
         }

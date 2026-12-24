@@ -106,7 +106,8 @@ impl LocalyApp {
                             toggle_collapse_req = true;
                         }
 
-                        if content_alpha > 0.01 {
+                        let top_icons_alpha = ((open_t - 0.35) / 0.65).clamp(0.0, 1.0);
+                        if top_icons_alpha > 0.01 {
                             let icon_gap = 25.0_f32;
                             let plus_rect = Rect::from_center_size(
                                 Pos2::new(toggle_cx - icon_gap, hdr_rect.center().y),
@@ -141,7 +142,7 @@ impl LocalyApp {
                                 plus_rect.center(),
                                 5.0,
                                 1.5,
-                                fade_color(plus_col, content_alpha),
+                                fade_color(plus_col, top_icons_alpha),
                             );
                             if open_t > 0.7 && plus_resp.hovered() {
                                 ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -181,7 +182,7 @@ impl LocalyApp {
                             draw_external_arrow_icon(
                                 ui.painter(),
                                 import_rect.center(),
-                                fade_color(import_col, content_alpha),
+                                fade_color(import_col, top_icons_alpha),
                             );
                             if open_t > 0.7 && import_resp.hovered() {
                                 ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -218,6 +219,7 @@ impl LocalyApp {
                             ScrollArea::vertical()
                                 .id_salt("sidebar_server_list")
                                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                                .drag_to_scroll(false)
                                 .auto_shrink([false, false])
                                 .max_height(list_h)
                                 .show(&mut list_ui, |ui| {
@@ -248,7 +250,8 @@ impl LocalyApp {
                                         );
 
                                         let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-                                        let hovered = interactive && resp.hovered();
+                                        let hovered = interactive
+                                            && (resp.hovered() || resp.is_pointer_button_down_on());
                                         let hover_trash = hovered
                                             && pointer_pos
                                                 .map(|p| trash_rect.contains(p))
@@ -356,6 +359,102 @@ impl LocalyApp {
                                         }
                                     }
                                 });
+                        }
+
+                        let collapsed_alpha = ((0.55 - open_t) / 0.55).clamp(0.0, 1.0);
+                        if collapsed_alpha > 0.01 {
+                            let col_interactive = open_t < 0.35;
+                            let slide_y = lerp_f32(8.0, 0.0, collapsed_alpha);
+                            let col_cx = hdr_rect.center().x;
+                            let bot_import_y = panel_inner_rect.bottom() - 13.0 + slide_y;
+                            let bot_plus_y = bot_import_y - 28.0;
+
+                            let plus_rect = Rect::from_center_size(
+                                Pos2::new(col_cx, bot_plus_y),
+                                Vec2::splat(btn_sz),
+                            );
+                            let plus_resp = ui.interact(
+                                plus_rect,
+                                ui.id().with("sidebar_col_new_srv_btn"),
+                                if col_interactive {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                },
+                            );
+                            if col_interactive {
+                                handle_icon_ripple(
+                                    ui.painter(),
+                                    ctx,
+                                    ui.id().with("sidebar_col_new_srv_ripple"),
+                                    plus_rect,
+                                    6.0,
+                                    &plus_resp,
+                                );
+                            }
+                            let plus_col = if col_interactive
+                                && (plus_resp.hovered() || plus_resp.is_pointer_button_down_on())
+                            {
+                                Color32::WHITE
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            draw_plus_icon(
+                                ui.painter(),
+                                plus_rect.center(),
+                                5.0,
+                                1.5,
+                                fade_color(plus_col, collapsed_alpha),
+                            );
+                            if col_interactive && plus_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if col_interactive && plus_resp.clicked() {
+                                open_new_server_req = true;
+                            }
+
+                            let import_rect = Rect::from_center_size(
+                                Pos2::new(col_cx, bot_import_y),
+                                Vec2::splat(btn_sz),
+                            );
+                            let import_resp = ui.interact(
+                                import_rect,
+                                ui.id().with("sidebar_col_import_srv_btn"),
+                                if col_interactive {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                },
+                            );
+                            if col_interactive {
+                                handle_icon_ripple(
+                                    ui.painter(),
+                                    ctx,
+                                    ui.id().with("sidebar_col_import_srv_ripple"),
+                                    import_rect,
+                                    6.0,
+                                    &import_resp,
+                                );
+                            }
+                            let import_col = if col_interactive
+                                && (import_resp.hovered()
+                                    || import_resp.is_pointer_button_down_on())
+                            {
+                                Color32::WHITE
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            draw_external_arrow_icon(
+                                ui.painter(),
+                                import_rect.center(),
+                                fade_color(import_col, collapsed_alpha),
+                            );
+                            if col_interactive && import_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if col_interactive && import_resp.clicked() {
+                                open_create_req = true;
+                            }
                         }
                     },
                 );

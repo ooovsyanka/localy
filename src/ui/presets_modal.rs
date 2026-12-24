@@ -4,7 +4,7 @@ use super::icons::{
 };
 use super::ripple::{handle_icon_ripple, handle_ripple, paint_ripples_for, trigger_ripple};
 use super::theme::{
-    ease_out_cubic, font_inter, font_unbounded_bold, lerp_f32, modal_fade_alpha,
+    clicked_outside_rect, ease_out_cubic, font_inter, font_unbounded_bold, lerp_f32,
     modal_visibility_alpha, ACCENT_DANGER, TEXT_PRIMARY,
 };
 use super::widgets::{
@@ -140,6 +140,8 @@ struct PresetEditorDraft {
     editing_preset_id: Option<String>,
     name: String,
     args: String,
+    orig_name: String,
+    orig_args: String,
     just_opened: bool,
     fade_start: f64,
     closing_start: Option<f64>,
@@ -151,6 +153,8 @@ impl PresetEditorDraft {
             editing_preset_id: None,
             name: String::new(),
             args: String::new(),
+            orig_name: String::new(),
+            orig_args: String::new(),
             just_opened: true,
             fade_start: now,
             closing_start: None,
@@ -162,10 +166,16 @@ impl PresetEditorDraft {
             editing_preset_id: Some(preset.id.clone()),
             name: preset.name.clone(),
             args: preset.args.clone(),
+            orig_name: preset.name.clone(),
+            orig_args: preset.args.clone(),
             just_opened: true,
             fade_start: now,
             closing_start: None,
         }
+    }
+
+    fn has_unsaved_changes(&self) -> bool {
+        self.name != self.orig_name || self.args != self.orig_args
     }
 }
 
@@ -175,7 +185,9 @@ pub struct PresetsModalState {
     slide_start_time: f64,
     scroll_offset_y: f32,
     selected_preset_key: Option<String>,
-    fade_start: f64,
+    initial_preset_key: Option<String>,
+    pub fade_start: f64,
+    pub closing_start: Option<f64>,
     editor: Option<PresetEditorDraft>,
 }
 
@@ -186,10 +198,16 @@ impl PresetsModalState {
             slide_offset_from: 0.0,
             slide_start_time: -10.0,
             scroll_offset_y: 0.0,
+            initial_preset_key: selected_preset_key.clone(),
             selected_preset_key,
             fade_start: now,
+            closing_start: None,
             editor: None,
         }
+    }
+
+    pub fn current_alpha(&self, ctx: &egui::Context) -> f32 {
+        modal_visibility_alpha(ctx, self.fade_start, self.closing_start).0
     }
 
     fn current_user_slide_y(&self, ctx: &egui::Context) -> f32 {
@@ -213,12 +231,22 @@ impl LocalyApp {
             return;
         };
 
-        let mut keep_open = true;
+        let (fade_alpha, close_done) =
+            modal_visibility_alpha(ctx, state.fade_start, state.closing_start);
+        if close_done {
+            if let Some(ref mut srv_draft) = self.server_modal {
+                srv_draft.fade_start = ctx.input(|i| i.time) - 1.0;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        let is_closing = state.closing_start.is_some();
+
+        let mut request_close = false;
         let mut confirm_apply = false;
         let mut delete_preset_id: Option<String> = None;
 
         let screen = ctx.screen_rect();
-        let fade_alpha = modal_fade_alpha(ctx, state.fade_start);
 
         let modal_w = (screen.width() * 0.64)
             .clamp(580.0, 820.0)
@@ -293,9 +321,9 @@ impl LocalyApp {
                                                 ctx,
                                                 back_rect,
                                                 ui.id().with("presets_back_btn"),
-                                                !editor_open,
+                                                !editor_open && !is_closing,
                                             ) {
-                                                keep_open = false;
+                                                request_close = true;
                                             }
 
                                             let eye_rect = Rect::from_center_size(
@@ -365,6 +393,7 @@ impl LocalyApp {
                                                 .scroll_bar_visibility(
                                                     ScrollBarVisibility::AlwaysHidden,
                                                 )
+                                                .drag_to_scroll(false)
                                                 .auto_shrink([false, false])
                                                 .max_height(grid_view_h)
                                                 .vertical_scroll_offset(scroll_y)
@@ -634,9 +663,9 @@ impl LocalyApp {
                                 if !editor_open && has_selection && confirm_resp.hovered() {
                                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                                 }
-                                if !editor_open && has_selection && confirm_resp.clicked() {
+                                if !editor_open && !is_closing && has_selection && confirm_resp.clicked() {
                                     confirm_apply = true;
-                                    keep_open = false;
+                                    request_close = true;
                                 }
                             },
                         );
@@ -775,13 +804,8 @@ impl LocalyApp {
                     if editor.just_opened {
                         editor.just_opened = false;
                     } else {
-                        let clicked_empty = ctx.input(|i| {
-                            i.pointer.primary_pressed()
-                                && i.pointer
-                                    .interact_pos()
-                                    .map(|p| !editor_rect.contains(p))
-                                    .unwrap_or(false)
-                        });
+                        let clicked_empty = !editor.has_unsaved_changes()
+                            && clicked_outside_rect(ctx, editor_rect, editor.fade_start);
                         if clicked_empty || ctx.input(|i| i.key_pressed(Key::Escape)) {
                             request_close_editor = true;
                         }
@@ -817,8 +841,12 @@ impl LocalyApp {
                 }
                 state.editor = Some(editor);
             }
-        } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            keep_open = false;
+        } else if !is_closing {
+            let safe_outside = state.selected_preset_key == state.initial_preset_key
+                && clicked_outside_rect(ctx, presets_card_rect, state.fade_start);
+            if ctx.input(|i| i.key_pressed(Key::Escape)) || safe_outside {
+                request_close = true;
+            }
         }
 
         if let Some(del_id) = delete_preset_id {
@@ -836,12 +864,11 @@ impl LocalyApp {
             }
         }
 
-        if keep_open {
-            self.presets_modal = Some(state);
-        } else if let Some(ref mut srv_draft) = self.server_modal {
-            srv_draft.fade_start = ctx.input(|i| i.time) - 1.0;
+        if request_close && !is_closing {
+            state.closing_start = Some(ctx.input(|i| i.time));
             ctx.request_repaint();
         }
+        self.presets_modal = Some(state);
     }
 }
 
@@ -913,7 +940,8 @@ fn draw_preset_card(
             .unwrap_or(false);
     let hovering_icon = hover_trash || hover_copy || hover_edit;
 
-    let hovered_card = interactive && resp.hovered() && !hovering_icon;
+    let hovered_card =
+        interactive && (resp.hovered() || resp.is_pointer_button_down_on()) && !hovering_icon;
     let bg = if selected {
         if hovered_card {
             Color32::from_rgb(38, 38, 38)

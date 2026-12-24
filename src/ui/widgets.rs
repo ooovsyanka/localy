@@ -4,8 +4,7 @@ use super::icons::{
 use super::ripple::handle_ripple;
 use super::theme::{
     cover_crop_uv, ease_out_cubic, font_inter, font_montserrat, font_unbounded_bold, lerp_f32,
-    load_texture_from_path, ACCENT_DANGER, BTN_BG, BTN_BG_ACTIVE, BTN_BG_HOVER, TEXT_MUTED,
-    TEXT_PRIMARY,
+    load_texture_from_path, ACCENT_DANGER, BTN_BG, BTN_BG_HOVER, TEXT_MUTED, TEXT_PRIMARY,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, Rounding, Sense, Stroke,
@@ -123,11 +122,10 @@ pub fn draw_back_pill(
         id,
         if enabled { Sense::click() } else { Sense::hover() },
     );
+    let hovered = enabled && (resp.hovered() || resp.is_pointer_button_down_on());
     let fill = if !enabled {
         Color32::from_rgb(48, 48, 48)
-    } else if resp.is_pointer_button_down_on() {
-        Color32::from_rgb(200, 200, 200)
-    } else if resp.hovered() {
+    } else if hovered {
         Color32::WHITE
     } else {
         Color32::from_rgb(228, 228, 228)
@@ -153,7 +151,7 @@ pub fn draw_back_pill(
             Color32::from_rgb(100, 100, 100)
         },
     );
-    if enabled && resp.hovered() {
+    if hovered {
         ctx.set_cursor_icon(CursorIcon::PointingHand);
     }
     enabled && resp.clicked()
@@ -167,9 +165,8 @@ pub fn draw_light_pill_button(
     label: &str,
 ) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
-    let fill = if resp.is_pointer_button_down_on() {
-        Color32::from_rgb(192, 192, 192)
-    } else if resp.hovered() {
+    let hovered = resp.hovered() || resp.is_pointer_button_down_on();
+    let fill = if hovered {
         Color32::WHITE
     } else {
         Color32::from_rgb(220, 220, 220)
@@ -191,7 +188,7 @@ pub fn draw_light_pill_button(
         font_montserrat(11.5),
         Color32::from_rgb(12, 12, 12),
     );
-    if resp.hovered() {
+    if hovered {
         ctx.set_cursor_icon(CursorIcon::PointingHand);
     }
     resp.clicked()
@@ -210,12 +207,9 @@ pub fn draw_action_button(
         if enabled { Sense::click() } else { Sense::hover() },
     );
 
-    let hovered = enabled && resp.hovered();
-    let pressed = enabled && resp.is_pointer_button_down_on();
+    let hovered = enabled && (resp.hovered() || resp.is_pointer_button_down_on());
 
-    let bg = if pressed {
-        BTN_BG_ACTIVE
-    } else if hovered {
+    let bg = if hovered {
         if danger_hint {
             Color32::from_rgb(38, 16, 16)
         } else {

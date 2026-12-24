@@ -1,7 +1,7 @@
 use super::core_library::{load_core_logo_texture, CoreLibraryModal};
 use super::dialogs::JavaModalState;
 use super::icons::{
-    draw_box_icon, draw_check_icon, draw_chevron_right_icon, draw_mod_arrows_icon,
+    draw_box_icon, draw_check_icon, draw_chevron_right_icon, draw_link_icon, draw_mod_arrows_icon,
     draw_pencil_icon, draw_plus_icon, draw_swap_arrows_icon,
 };
 use super::presets_modal::{
@@ -9,8 +9,9 @@ use super::presets_modal::{
 };
 use super::ripple::{handle_icon_ripple, handle_ripple, paint_ripples_for, trigger_ripple};
 use super::theme::{
-    ease_out_cubic, font_inter, font_montserrat, font_unbounded, font_unbounded_bold, lerp_f32,
-    load_texture_from_path, modal_visibility_alpha, TEXT_MUTED, TEXT_PRIMARY,
+    clicked_outside_rect, ease_out_cubic, font_inter, font_montserrat, font_unbounded,
+    font_unbounded_bold, lerp_f32, load_texture_from_path, modal_visibility_alpha, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 use super::widgets::{
     args_contain_ram, draw_back_pill, draw_banner_picker, eval_progress_close_anim,
@@ -107,6 +108,22 @@ impl CreateServerMeta {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ServerModalSnapshot {
+    name: String,
+    folder: String,
+    extra_args: String,
+    selected_ram: Option<usize>,
+    custom_min: String,
+    custom_max: String,
+    custom_min_unit: RamUnit,
+    custom_max_unit: RamUnit,
+    image_path: Option<String>,
+    core_kind: Option<CoreKind>,
+    core_version: Option<String>,
+    staged_jar_name: Option<String>,
+}
+
 pub struct ServerModalDraft {
     pub editing_server_id: Option<String>,
     pub create_meta: Option<CreateServerMeta>,
@@ -129,6 +146,7 @@ pub struct ServerModalDraft {
     properties_text: String,
     properties_exists: bool,
     properties_dirty: bool,
+    initial_snapshot: ServerModalSnapshot,
     pub java_path_override: Option<String>,
     pub fade_start: f64,
     pub closing_start: Option<f64>,
@@ -160,11 +178,27 @@ impl ServerModalDraft {
         let def_max = 16u32.min(sys_gb);
         let def_min = 8u32.min(def_max);
 
+        let folder = folder_path.to_string_lossy().to_string();
+        let initial_snapshot = ServerModalSnapshot {
+            name: name.clone(),
+            folder: folder.clone(),
+            extra_args: String::new(),
+            selected_ram: None,
+            custom_min: def_min.to_string(),
+            custom_max: def_max.to_string(),
+            custom_min_unit: RamUnit::G,
+            custom_max_unit: RamUnit::G,
+            image_path: None,
+            core_kind: None,
+            core_version: None,
+            staged_jar_name: None,
+        };
+
         Self {
             editing_server_id: None,
             create_meta: None,
             name,
-            folder: folder_path.to_string_lossy().to_string(),
+            folder,
             extra_args: String::new(),
             selected_preset_key: None,
             selected_ram: None,
@@ -182,6 +216,7 @@ impl ServerModalDraft {
             properties_text: props.unwrap_or_default(),
             properties_exists,
             properties_dirty: false,
+            initial_snapshot,
             java_path_override: None,
             fade_start: now,
             closing_start: None,
@@ -199,6 +234,21 @@ impl ServerModalDraft {
         let def_min = 8u32.min(def_max);
         let staging_dir = std::env::temp_dir().join(format!("localy_new_{}", Uuid::new_v4()));
         let initial_folder = parent_dir.join(&default_name).to_string_lossy().to_string();
+
+        let initial_snapshot = ServerModalSnapshot {
+            name: default_name.clone(),
+            folder: initial_folder.clone(),
+            extra_args: String::new(),
+            selected_ram: Some(3),
+            custom_min: def_min.to_string(),
+            custom_max: def_max.to_string(),
+            custom_min_unit: RamUnit::G,
+            custom_max_unit: RamUnit::G,
+            image_path: None,
+            core_kind: Some(CoreKind::Vanilla),
+            core_version: Some("26.3".to_string()),
+            staged_jar_name: None,
+        };
 
         Self {
             editing_server_id: None,
@@ -236,6 +286,7 @@ impl ServerModalDraft {
             properties_text: String::new(),
             properties_exists: false,
             properties_dirty: false,
+            initial_snapshot,
             java_path_override: None,
             fade_start: now,
             closing_start: None,
@@ -292,6 +343,21 @@ impl ServerModalDraft {
         let clamped_args = clamp_ram_args(&cfg.extra_args, system_ram_mb);
         let matched_preset = find_matching_preset_key(&clamped_args, custom_presets);
 
+        let initial_snapshot = ServerModalSnapshot {
+            name: cfg.name.clone(),
+            folder: cfg.folder.clone(),
+            extra_args: clamped_args.clone(),
+            selected_ram,
+            custom_min: custom_min.clone(),
+            custom_max: custom_max.clone(),
+            custom_min_unit,
+            custom_max_unit,
+            image_path: cfg.image_path.clone(),
+            core_kind: None,
+            core_version: None,
+            staged_jar_name: None,
+        };
+
         Self {
             editing_server_id: Some(cfg.id.clone()),
             create_meta: None,
@@ -314,10 +380,38 @@ impl ServerModalDraft {
             properties_text: props.unwrap_or_default(),
             properties_exists,
             properties_dirty: false,
+            initial_snapshot,
             java_path_override: None,
             fade_start: ctx.input(|i| i.time),
             closing_start: None,
         }
+    }
+
+    fn current_snapshot(
+        &self,
+        create_meta_override: Option<&CreateServerMeta>,
+    ) -> ServerModalSnapshot {
+        let meta = create_meta_override.or(self.create_meta.as_ref());
+        ServerModalSnapshot {
+            name: self.name.clone(),
+            folder: self.folder.clone(),
+            extra_args: self.extra_args.clone(),
+            selected_ram: self.selected_ram,
+            custom_min: self.custom_min.clone(),
+            custom_max: self.custom_max.clone(),
+            custom_min_unit: self.custom_min_unit,
+            custom_max_unit: self.custom_max_unit,
+            image_path: self.image_path.clone(),
+            core_kind: meta.map(|m| m.core_kind),
+            core_version: meta.map(|m| m.core_version.clone()),
+            staged_jar_name: meta.and_then(|m| m.staged_jar_name.clone()),
+        }
+    }
+
+    fn has_unsaved_changes(&self, create_meta_override: Option<&CreateServerMeta>) -> bool {
+        self.properties_dirty
+            || self.editing_ram != CustomRamEdit::None
+            || self.current_snapshot(create_meta_override) != self.initial_snapshot
     }
 
     pub fn apply_preset(&mut self, key: Option<String>, args: String) {
@@ -538,7 +632,8 @@ impl ServerModalDraft {
                         Sense::hover()
                     },
                 );
-                paint_ram_block_frame(ui.painter(), rect, selected, clickable && resp.hovered());
+                let ram_hovered = clickable && (resp.hovered() || resp.is_pointer_button_down_on());
+                paint_ram_block_frame(ui.painter(), rect, selected, ram_hovered);
                 if clickable {
                     handle_ripple(
                         ui.painter(),
@@ -583,7 +678,12 @@ impl ServerModalDraft {
                 if enabled { Sense::click() } else { Sense::hover() },
             );
             custom_block_rect = rect;
-            paint_ram_block_frame(ui.painter(), rect, selected, enabled && resp.hovered());
+            paint_ram_block_frame(
+                ui.painter(),
+                rect,
+                selected,
+                enabled && (resp.hovered() || resp.is_pointer_button_down_on()),
+            );
 
             let custom_ripple_id = ui.id().with((id_prefix, "ram_custom_ripple"));
             paint_ripples_for(ui.painter(), ctx, custom_ripple_id, rect, 9.0);
@@ -796,12 +896,17 @@ impl LocalyApp {
             return;
         }
 
-        let (fade_alpha, close_done) =
+        let extra_alpha = std::mem::replace(&mut self.modal_extra_alpha, 1.0);
+        let (vis_alpha, close_done) =
             modal_visibility_alpha(ctx, draft.fade_start, draft.closing_start);
         if close_done {
             return;
         }
-        let is_closing = draft.closing_start.is_some();
+        let fade_alpha = vis_alpha * extra_alpha;
+        let modal_blocked = self.java_modal.is_some()
+            || self.presets_modal.is_some()
+            || self.core_library_modal.is_some();
+        let is_closing = draft.closing_start.is_some() || modal_blocked;
 
         let mut keep_open = true;
         let mut confirm_save = false;
@@ -1269,16 +1374,25 @@ impl LocalyApp {
                 });
             });
 
+        let modal_rect = Rect::from_min_size(origin, Vec2::new(total_w, modal_h));
+        let is_topmost = extra_alpha >= 0.995
+            && self.presets_modal.is_none()
+            && self.core_library_modal.is_none()
+            && self.java_modal.is_none();
+
         if !is_closing
             && draft.editing_ram != CustomRamEdit::None
             && !args_contain_ram(&draft.extra_args)
         {
             draft.handle_custom_ram_keys(ctx, custom_block_rect, &[args_id, props_id]);
-        } else if !is_closing
-            && ctx.input(|i| i.key_pressed(Key::Escape))
-            && !ctx.memory(|m| m.has_focus(args_id) || m.has_focus(props_id))
-        {
-            keep_open = false;
+        } else if !is_closing && is_topmost {
+            let esc_close = ctx.input(|i| i.key_pressed(Key::Escape))
+                && !ctx.memory(|m| m.has_focus(args_id) || m.has_focus(props_id));
+            let safe_outside = !draft.has_unsaved_changes(None)
+                && clicked_outside_rect(ctx, modal_rect, draft.fade_start);
+            if esc_close || safe_outside {
+                keep_open = false;
+            }
         }
 
         if open_presets_req && !is_closing {
@@ -1288,7 +1402,7 @@ impl LocalyApp {
                 .or_else(|| find_matching_preset_key(&draft.extra_args, &self.config.presets));
             let now = ctx.input(|i| i.time);
             self.server_modal = Some(draft);
-            self.presets_modal = Some(PresetsModalState::new(initial_key, now - 1.0));
+            self.presets_modal = Some(PresetsModalState::new(initial_key, now));
             ctx.request_repaint();
             return;
         }
@@ -1487,6 +1601,7 @@ impl LocalyApp {
             }
         }
 
+        let extra_alpha = std::mem::replace(&mut self.modal_extra_alpha, 1.0);
         let (vis_alpha, close_done) =
             modal_visibility_alpha(ctx, draft.fade_start, draft.closing_start);
         if close_done {
@@ -1504,16 +1619,21 @@ impl LocalyApp {
             }
         }
 
+        let modal_blocked = self.java_modal.is_some()
+            || self.presets_modal.is_some()
+            || self.core_library_modal.is_some();
         let is_closing = draft.closing_start.is_some();
-        let is_creating_dl =
-            meta.creating_download.is_some() || meta.create_done_start.is_some() || is_closing;
+        let is_creating_dl = meta.creating_download.is_some()
+            || meta.create_done_start.is_some()
+            || is_closing
+            || modal_blocked;
         let mut keep_open = true;
         let mut open_presets_req = false;
         let mut open_core_library_req: Option<Option<CoreKind>> = None;
         let mut confirm_create = false;
 
         let screen = ctx.screen_rect();
-        let fade_alpha = vis_alpha * finish_anim.map(|a| a.window_alpha).unwrap_or(1.0);
+        let fade_alpha = vis_alpha * extra_alpha * finish_anim.map(|a| a.window_alpha).unwrap_or(1.0);
 
         let modal_w = (screen.width() * 0.56)
             .clamp(580.0, 740.0)
@@ -1811,6 +1931,14 @@ impl LocalyApp {
                                             Pos2::new(ix, crow_y),
                                             icon_col,
                                         );
+                                        ix += 16.0;
+                                    }
+                                    if core_entry.is_proxy {
+                                        draw_link_icon(
+                                            ui.painter(),
+                                            Pos2::new(ix, crow_y),
+                                            icon_col,
+                                        );
                                     }
 
                                     let ver_font = font_inter(11.5);
@@ -1885,11 +2013,12 @@ impl LocalyApp {
                                             Sense::click()
                                         },
                                     );
+                                    let change_hovered = !is_creating_dl
+                                        && (change_resp.hovered()
+                                            || change_resp.is_pointer_button_down_on());
                                     let change_fill = if is_creating_dl {
                                         Color32::from_rgb(70, 70, 70)
-                                    } else if change_resp.is_pointer_button_down_on() {
-                                        Color32::from_rgb(196, 196, 196)
-                                    } else if change_resp.hovered() {
+                                    } else if change_hovered {
                                         Color32::WHITE
                                     } else {
                                         Color32::from_rgb(224, 224, 224)
@@ -2125,13 +2254,12 @@ impl LocalyApp {
                                         );
                                     }
                                 } else {
-                                    let add_fill = if add_resp.is_pointer_button_down_on() {
-                                        Color32::from_rgb(198, 198, 198)
-                                    } else if add_resp.hovered() {
-                                        Color32::WHITE
-                                    } else {
-                                        Color32::from_rgb(228, 228, 228)
-                                    };
+                                    let add_fill =
+                                        if add_resp.hovered() || add_resp.is_pointer_button_down_on() {
+                                            Color32::WHITE
+                                        } else {
+                                            Color32::from_rgb(228, 228, 228)
+                                        };
                                     ui.painter().rect_filled(
                                         add_rect,
                                         Rounding::same(7.0),
@@ -2183,15 +2311,20 @@ impl LocalyApp {
                     });
             });
 
+        let is_topmost = !modal_blocked && extra_alpha >= 0.995;
         if draft.editing_ram != CustomRamEdit::None
             && !is_creating_dl
             && !args_contain_ram(&draft.extra_args)
         {
             draft.handle_custom_ram_keys(ctx, custom_block_rect, &[args_id, name_id]);
         } else if !is_creating_dl
+            && !is_closing
+            && is_topmost
             && !meta.editing_name
-            && ctx.input(|i| i.key_pressed(Key::Escape))
-            && !ctx.memory(|m| m.has_focus(args_id))
+            && ((ctx.input(|i| i.key_pressed(Key::Escape))
+                && !ctx.memory(|m| m.has_focus(args_id)))
+                || (!draft.has_unsaved_changes(Some(&meta))
+                    && clicked_outside_rect(ctx, card_rect, draft.fade_start)))
         {
             keep_open = false;
         }
@@ -2204,7 +2337,7 @@ impl LocalyApp {
             let now = ctx.input(|i| i.time);
             draft.create_meta = Some(meta);
             self.server_modal = Some(draft);
-            self.presets_modal = Some(PresetsModalState::new(initial_key, now - 1.0));
+            self.presets_modal = Some(PresetsModalState::new(initial_key, now));
             ctx.request_repaint();
             return;
         }
@@ -2232,7 +2365,7 @@ impl LocalyApp {
                         server_id: None,
                         recommended,
                     },
-                    ctx.input(|i| i.time) - 1.0,
+                    ctx.input(|i| i.time),
                 ));
                 ctx.request_repaint();
                 return;
@@ -2303,7 +2436,7 @@ impl LocalyApp {
             }
         }
 
-        if !keep_open && !is_closing {
+        if !keep_open && !is_closing && !modal_blocked {
             draft.closing_start = Some(ctx.input(|i| i.time));
             ctx.request_repaint();
         }
@@ -2323,10 +2456,11 @@ fn draw_presets_trigger(
         size,
         if enabled { Sense::click() } else { Sense::hover() },
     );
+    let hovered = enabled && (resp.hovered() || resp.is_pointer_button_down_on());
     ui.painter().rect_filled(
         rect,
         Rounding::same(7.0),
-        if enabled && resp.hovered() {
+        if hovered {
             Color32::from_rgb(20, 20, 20)
         } else {
             Color32::from_rgb(15, 15, 15)

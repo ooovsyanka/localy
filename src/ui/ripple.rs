@@ -1,7 +1,9 @@
 use super::theme::ease_out_cubic;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 
-const RIPPLE_DURATION: f32 = 0.32;
+const RIPPLE_EXPAND_DURATION: f32 = 0.44;
+const RIPPLE_FADE_DURATION: f32 = 0.36;
+const RIPPLE_MIN_HOLD_BEFORE_FADE: f32 = 0.16;
 const RIPPLE_STORE_KEY: &str = "localy_ripple_store";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,6 +18,7 @@ struct Ripple {
     id: egui::Id,
     origin: Pos2,
     start_time: f64,
+    release_time: Option<f64>,
     kind: RippleKind,
 }
 
@@ -26,15 +29,29 @@ struct RippleStore {
 
 pub fn prune_ripples(ctx: &egui::Context) {
     let now = ctx.input(|i| i.time);
-    let mut has_active = false;
+    let primary_down = ctx.input(|i| i.pointer.primary_down());
+    let mut needs_repaint = false;
     ctx.data_mut(|d| {
         let store = d.get_temp_mut_or_default::<RippleStore>(egui::Id::new(RIPPLE_STORE_KEY));
-        store
-            .ripples
-            .retain(|r| ((now - r.start_time) as f32) < RIPPLE_DURATION);
-        has_active = !store.ripples.is_empty();
+        if !primary_down {
+            for r in &mut store.ripples {
+                if r.release_time.is_none() {
+                    r.release_time = Some(now);
+                }
+            }
+        }
+        store.ripples.retain(|r| match r.release_time {
+            None => true,
+            Some(rel) => {
+                let fade_start = rel.max(r.start_time + RIPPLE_MIN_HOLD_BEFORE_FADE as f64);
+                ((now - fade_start) as f32) < RIPPLE_FADE_DURATION
+            }
+        });
+        needs_repaint = store.ripples.iter().any(|r| {
+            r.release_time.is_some() || ((now - r.start_time) as f32) < RIPPLE_EXPAND_DURATION
+        });
     });
-    if has_active {
+    if needs_repaint {
         ctx.request_repaint();
     }
 }
@@ -52,10 +69,18 @@ fn trigger_ripple_kind(ctx: &egui::Context, id: egui::Id, origin: Pos2, kind: Ri
     let now = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
         let store = d.get_temp_mut_or_default::<RippleStore>(egui::Id::new(RIPPLE_STORE_KEY));
+        if store
+            .ripples
+            .iter()
+            .any(|r| r.id == id && r.release_time.is_none())
+        {
+            return;
+        }
         store.ripples.push(Ripple {
             id,
             origin,
             start_time: now,
+            release_time: None,
             kind,
         });
     });
@@ -101,6 +126,7 @@ pub fn paint_ripples_for(
     corner_radius: f32,
 ) {
     let now = ctx.input(|i| i.time);
+    let primary_down = ctx.input(|i| i.pointer.primary_down());
     let matching: Vec<Ripple> = ctx.data(|d| {
         d.get_temp::<RippleStore>(egui::Id::new(RIPPLE_STORE_KEY))
             .map(|s| s.ripples.iter().filter(|r| r.id == id).cloned().collect())
@@ -115,19 +141,66 @@ pub fn paint_ripples_for(
         .min(rect.width() * 0.5)
         .min(rect.height() * 0.5);
     let clip_poly = build_rounded_rect_polygon(rect, r_clamped);
+    if clip_poly.len() < 3 {
+        return;
+    }
 
+    let mut need_repaint = false;
     for ripple in matching {
         let elapsed = (now - ripple.start_time) as f32;
-        if !(0.0..RIPPLE_DURATION).contains(&elapsed) {
+        if elapsed < 0.0 {
             continue;
         }
-        let t = elapsed / RIPPLE_DURATION;
-        let expand_t = (t / 0.60).min(1.0);
-        let eased = ease_out_cubic(expand_t);
-        let fade_in = (t / 0.08).min(1.0);
-        let fade_out = (1.0 - t).powf(1.4);
-        let alpha_factor = fade_in * fade_out;
 
+        let effective_release = ripple
+            .release_time
+            .or_else(|| if !primary_down { Some(now) } else { None });
+
+        let fade_out = match effective_release {
+            None => 1.0,
+            Some(rel) => {
+                let fade_start = rel.max(ripple.start_time + RIPPLE_MIN_HOLD_BEFORE_FADE as f64);
+                let fade_elapsed = ((now - fade_start) as f32).max(0.0);
+                if fade_elapsed >= RIPPLE_FADE_DURATION {
+                    continue;
+                }
+                1.0 - ease_out_cubic(fade_elapsed / RIPPLE_FADE_DURATION)
+            }
+        };
+
+        let expand_t = (elapsed / RIPPLE_EXPAND_DURATION).clamp(0.0, 1.0);
+        let fade_in = (elapsed / 0.07).clamp(0.0, 1.0);
+        let alpha_factor = fade_in * fade_out;
+        if alpha_factor <= 0.005 {
+            continue;
+        }
+
+        if effective_release.is_some() || expand_t < 1.0 {
+            need_repaint = true;
+        }
+
+        let fill = match ripple.kind {
+            RippleKind::LightSurface => {
+                Color32::from_rgba_unmultiplied(0, 0, 0, (14.0 * alpha_factor).round() as u8)
+            }
+            RippleKind::DarkSurface => {
+                Color32::from_rgba_unmultiplied(255, 255, 255, (7.5 * alpha_factor).round() as u8)
+            }
+            RippleKind::Icon => {
+                Color32::from_rgba_unmultiplied(255, 255, 255, (18.0 * alpha_factor).round() as u8)
+            }
+        };
+
+        if expand_t >= 0.999 {
+            painter.add(egui::Shape::convex_polygon(
+                clip_poly.clone(),
+                fill,
+                Stroke::NONE,
+            ));
+            continue;
+        }
+
+        let eased = ease_out_cubic(expand_t);
         let origin = Pos2::new(
             ripple.origin.x.clamp(rect.left(), rect.right()),
             ripple.origin.y.clamp(rect.top(), rect.bottom()),
@@ -155,25 +228,13 @@ pub fn paint_ripples_for(
         }
 
         let clipped = clip_polygon_to_convex(poly, &clip_poly);
-        if clipped.len() < 3 {
-            continue;
+        if clipped.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(clipped, fill, Stroke::NONE));
         }
-
-        let fill = match ripple.kind {
-            RippleKind::LightSurface => {
-                Color32::from_rgba_unmultiplied(150, 150, 150, (9.0 * alpha_factor).round() as u8)
-            }
-            RippleKind::DarkSurface => {
-                Color32::from_rgba_unmultiplied(96, 96, 96, (5.0 * alpha_factor).round() as u8)
-            }
-            RippleKind::Icon => {
-                Color32::from_rgba_unmultiplied(255, 255, 255, (30.0 * alpha_factor).round() as u8)
-            }
-        };
-
-        painter.add(egui::Shape::convex_polygon(clipped, fill, Stroke::NONE));
     }
-    ctx.request_repaint();
+    if need_repaint {
+        ctx.request_repaint();
+    }
 }
 
 fn build_rounded_rect_polygon(rect: Rect, radius: f32) -> Vec<Pos2> {

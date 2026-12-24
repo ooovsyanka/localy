@@ -160,10 +160,11 @@ pub fn fetch_versions(kind: CoreKind) -> Result<Vec<CoreVersionEntry>, String> {
             }
             Ok(out)
         }
-        CoreKind::Paper | CoreKind::Folia => {
+        CoreKind::Paper | CoreKind::Folia | CoreKind::Velocity => {
             let (project, label) = match kind {
                 CoreKind::Paper => ("paper", "Paper"),
                 CoreKind::Folia => ("folia", "Folia"),
+                CoreKind::Velocity => ("velocity", "Velocity"),
                 _ => unreachable!(),
             };
             let url = format!("https://fill.papermc.io/v3/projects/{}", project);
@@ -180,7 +181,10 @@ pub fn fetch_versions(kind: CoreKind) -> Result<Vec<CoreVersionEntry>, String> {
                     if let Some(arr) = list.as_array() {
                         for item in arr {
                             if let Some(ver) = item.as_str() {
-                                if !ver.contains("-rc") && !ver.contains("-pre") {
+                                if !ver.contains("-rc")
+                                    && !ver.contains("-pre")
+                                    && !ver.contains("-SNAPSHOT")
+                                {
                                     versions.push(ver.to_string());
                                 }
                             }
@@ -229,6 +233,7 @@ pub fn fetch_versions(kind: CoreKind) -> Result<Vec<CoreVersionEntry>, String> {
         CoreKind::CanvasMC => fetch_mcjars_versions(agent, "CANVAS", "CanvasMC"),
         CoreKind::Pufferfish => fetch_mcjars_versions(agent, "PUFFERFISH", "Pufferfish"),
         CoreKind::DivineMC => fetch_mcjars_versions(agent, "DIVINEMC", "DivineMC"),
+        CoreKind::BungeeCord => fetch_mcjars_versions(agent, "BUNGEECORD", "BungeeCord"),
         CoreKind::Patina => {
             let html = agent
                 .get("https://github.com/PatinaMC/Patina")

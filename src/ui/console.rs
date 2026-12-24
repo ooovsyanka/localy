@@ -1,6 +1,6 @@
 use super::dialogs::CoreInfoModal;
 use super::icons::{
-    draw_folder_icon, draw_pencil_icon, draw_pencil_underline_icon, draw_server_core_icon,
+    draw_coffee_icon, draw_folder_icon, draw_pencil_icon, draw_pencil_underline_icon,
 };
 use super::ripple::handle_icon_ripple;
 use super::theme::{
@@ -9,9 +9,7 @@ use super::theme::{
 };
 use super::widgets::{draw_action_button, draw_custom_scrollbar};
 use super::LocalyApp;
-use crate::config::{
-    detect_server_core_info_for_config, open_folder_in_explorer, CoreInfo, ServerCore,
-};
+use crate::config::{detect_server_core_info_for_config, open_folder_in_explorer};
 use crate::server::{LogLevel, LogLine, ServerStatus};
 use eframe::egui::{
     self, scroll_area::ScrollBarVisibility, Align, Align2, Color32, CursorIcon, Event, Frame, Key,
@@ -38,30 +36,13 @@ impl ConsoleGalleyCache {
             && self.ppp_bits == ppp_bits
     }
 
-    fn update(
-        &mut self,
-        ctx: &egui::Context,
-        server_id: &str,
-        log_version: u64,
-        wrap_w: f32,
-        logs: &VecDeque<LogLine>,
-    ) -> Option<Arc<egui::Galley>> {
-        let wrap_w_px = wrap_w as u32;
-        let ppp_bits = ctx.pixels_per_point().to_bits();
-
-        if logs.is_empty() {
-            self.server_id.clear();
-            self.galley = None;
-            return None;
-        }
-
-        if self.matches(server_id, log_version, wrap_w_px, ppp_bits) {
-            return self.galley.clone();
-        }
-
+    fn build_layout_job(wrap_w: f32, logs: &VecDeque<LogLine>) -> egui::text::LayoutJob {
         let mono_font = font_mono(12.5);
+        let est_chars: usize = logs.iter().map(|l| l.text.len() + 1).sum();
         let mut full_job = egui::text::LayoutJob::default();
         full_job.wrap.max_width = wrap_w;
+        full_job.text.reserve(est_chars);
+        full_job.sections.reserve(logs.len().saturating_mul(2));
         let last_idx = logs.len() - 1;
 
         for (idx, line) in logs.iter().enumerate() {
@@ -114,14 +95,48 @@ impl ConsoleGalleyCache {
                 );
             }
         }
+        full_job
+    }
 
-        let galley = ctx.fonts(|f| f.layout_job(full_job));
+    fn prepare_from_logs(
+        &mut self,
+        ctx: &egui::Context,
+        server_id: &str,
+        log_version: u64,
+        wrap_w: f32,
+        logs: &VecDeque<LogLine>,
+    ) -> (Option<Arc<egui::Galley>>, Option<egui::text::LayoutJob>) {
+        let wrap_w_px = wrap_w as u32;
+        let ppp_bits = ctx.pixels_per_point().to_bits();
+
+        if logs.is_empty() {
+            self.server_id.clear();
+            self.galley = None;
+            return (None, None);
+        }
+
+        if self.matches(server_id, log_version, wrap_w_px, ppp_bits) {
+            return (self.galley.clone(), None);
+        }
+
+        (None, Some(Self::build_layout_job(wrap_w, logs)))
+    }
+
+    fn finish_layout(
+        &mut self,
+        ctx: &egui::Context,
+        server_id: &str,
+        log_version: u64,
+        wrap_w: f32,
+        job: egui::text::LayoutJob,
+    ) -> Arc<egui::Galley> {
+        let galley = ctx.fonts(|f| f.layout_job(job));
         self.server_id = server_id.to_string();
         self.log_version = log_version;
-        self.wrap_w_px = wrap_w_px;
-        self.ppp_bits = ppp_bits;
+        self.wrap_w_px = wrap_w as u32;
+        self.ppp_bits = ctx.pixels_per_point().to_bits();
         self.galley = Some(Arc::clone(&galley));
-        Some(galley)
+        galley
     }
 }
 
@@ -155,15 +170,6 @@ impl LocalyApp {
             .as_ref()
             .and_then(|c| c.image_path.as_deref())
             .and_then(|p| self.get_or_load_banner(ctx, p));
-        let selected_core_info = selected_cfg
-            .as_ref()
-            .map(|c| self.get_or_detect_core_info(c))
-            .unwrap_or(CoreInfo {
-                core: ServerCore::Unknown,
-                version: None,
-                build: None,
-            });
-        let selected_core_icon_tex = self.get_or_load_core_icon_tex(ctx, selected_core_info.core);
 
         let banner_gap = 10.0_f32;
         let banner_h = if selected_banner.is_some() {
@@ -202,26 +208,39 @@ impl LocalyApp {
             let (tps, mspt, online_players, current_status, log_version, cached_galley) =
                 if let Some(ref cfg) = selected_cfg {
                     let rt_arc = self.manager.runtime_for(cfg);
-                    let snap = if let Ok(rt) = rt_arc.lock() {
-                        let galley = self.console_cache.update(
+                    let (tps, mspt, online, status, ver, galley_opt, pending_job) =
+                        if let Ok(rt) = rt_arc.lock() {
+                            let (cached, pending) = self.console_cache.prepare_from_logs(
+                                ctx,
+                                &cfg.id,
+                                rt.log_version,
+                                stable_wrap_w,
+                                &rt.logs,
+                            );
+                            (
+                                rt.tps,
+                                rt.mspt,
+                                rt.online_players,
+                                rt.status,
+                                rt.log_version,
+                                cached,
+                                pending,
+                            )
+                        } else {
+                            (0.0, 0.0, 0, ServerStatus::Stopped, 0, None, None)
+                        };
+                    let final_galley = if let Some(job) = pending_job {
+                        Some(self.console_cache.finish_layout(
                             ctx,
                             &cfg.id,
-                            rt.log_version,
+                            ver,
                             stable_wrap_w,
-                            &rt.logs,
-                        );
-                        (
-                            rt.tps,
-                            rt.mspt,
-                            rt.online_players,
-                            rt.status,
-                            rt.log_version,
-                            galley,
-                        )
+                            job,
+                        ))
                     } else {
-                        (0.0, 0.0, 0, ServerStatus::Stopped, 0, None)
+                        galley_opt
                     };
-                    snap
+                    (tps, mspt, online, status, ver, final_galley)
                 } else {
                     (0.0, 0.0, 0, ServerStatus::Stopped, 0, None)
                 };
@@ -263,67 +282,66 @@ impl LocalyApp {
                         Vec2::new(inner_w, header_h),
                         Sense::hover(),
                     );
-                    let tps_str = if (tps - tps.round()).abs() < 0.05 {
-                        format!(
-                            "{} TPS {:.1} mspt {} online",
-                            tps.round() as i32,
-                            mspt,
-                            online_players
-                        )
-                    } else {
-                        format!(
-                            "{:.1} TPS {:.1} mspt {} online",
-                            tps, mspt, online_players
-                        )
-                    };
-                    ui.painter().text(
-                        Pos2::new(hdr_rect.left() + 4.0, hdr_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        tps_str,
-                        font_inter(11.5),
-                        TEXT_SECONDARY,
-                    );
+                    let is_online_metrics = current_status == ServerStatus::Running && tps > 0.0;
+                    let srv_key = selected_cfg
+                        .as_ref()
+                        .map(|c| c.id.as_str())
+                        .unwrap_or("");
+                    if is_online_metrics {
+                        let live_str = if (tps - tps.round()).abs() < 0.05 {
+                            format!(
+                                "{} TPS {:.1} mspt {} online",
+                                tps.round() as i32,
+                                mspt,
+                                online_players
+                            )
+                        } else {
+                            format!(
+                                "{:.1} TPS {:.1} mspt {} online",
+                                tps, mspt, online_players
+                            )
+                        };
+                        self.last_metrics_text.insert(srv_key.to_string(), live_str);
+                    }
+                    let metrics_str = self
+                        .last_metrics_text
+                        .get(srv_key)
+                        .map(|s| s.as_str())
+                        .unwrap_or("20 TPS 0.0 mspt 0 online");
+                    let online_t = ease_out_cubic(ctx.animate_bool_with_time(
+                        ui.id().with(("console_status_online_anim", srv_key)),
+                        is_online_metrics,
+                        0.28,
+                    ));
+                    let hdr_clip = ui.painter().with_clip_rect(hdr_rect);
+                    let text_x = hdr_rect.left() + 4.0;
+                    let text_cy = hdr_rect.center().y;
+                    let offline_alpha = (1.0 - online_t).clamp(0.0, 1.0);
+                    if offline_alpha > 0.01 {
+                        hdr_clip.text(
+                            Pos2::new(text_x, text_cy + lerp_f32(0.0, -3.5, online_t)),
+                            Align2::LEFT_CENTER,
+                            "offline",
+                            font_inter(11.5),
+                            fade_color(TEXT_SECONDARY, offline_alpha),
+                        );
+                    }
+                    if online_t > 0.01 {
+                        hdr_clip.text(
+                            Pos2::new(text_x, text_cy + lerp_f32(3.5, 0.0, online_t)),
+                            Align2::LEFT_CENTER,
+                            metrics_str,
+                            font_inter(11.5),
+                            fade_color(TEXT_SECONDARY, online_t),
+                        );
+                    }
 
                     let icon_btn_sz = 28.0_f32;
                     let icon_step = 30.0_f32;
 
-                    let core_rect = Rect::from_center_size(
-                        Pos2::new(hdr_rect.right() - icon_btn_sz * 0.5, hdr_rect.center().y),
-                        Vec2::splat(icon_btn_sz),
-                    );
-                    let core_resp = ui.interact(
-                        core_rect,
-                        ui.id().with("console_core_info_btn"),
-                        Sense::click(),
-                    );
-                    handle_icon_ripple(
-                        ui.painter(),
-                        ctx,
-                        ui.id().with("console_core_ripple"),
-                        core_rect,
-                        6.0,
-                        &core_resp,
-                    );
-                    draw_server_core_icon(
-                        ui,
-                        core_rect.center(),
-                        selected_core_info.core,
-                        selected_core_icon_tex.as_ref(),
-                        if core_resp.hovered() {
-                            Color32::WHITE
-                        } else {
-                            TEXT_SECONDARY
-                        },
-                    );
-                    if core_resp.hovered() {
-                        ctx.set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if core_resp.clicked() {
-                        open_core_info_req = true;
-                    }
-
+                    // Order left-to-right: карандашик, кофе, папка
                     let folder_rect = Rect::from_center_size(
-                        Pos2::new(core_rect.center().x - icon_step, hdr_rect.center().y),
+                        Pos2::new(hdr_rect.right() - icon_btn_sz * 0.5, hdr_rect.center().y),
                         Vec2::splat(icon_btn_sz),
                     );
                     let folder_resp = ui.interact(
@@ -355,8 +373,41 @@ impl LocalyApp {
                         open_folder_req = true;
                     }
 
-                    let edit_rect = Rect::from_center_size(
+                    let core_rect = Rect::from_center_size(
                         Pos2::new(folder_rect.center().x - icon_step, hdr_rect.center().y),
+                        Vec2::splat(icon_btn_sz),
+                    );
+                    let core_resp = ui.interact(
+                        core_rect,
+                        ui.id().with("console_core_info_btn"),
+                        Sense::click(),
+                    );
+                    handle_icon_ripple(
+                        ui.painter(),
+                        ctx,
+                        ui.id().with("console_core_ripple"),
+                        core_rect,
+                        6.0,
+                        &core_resp,
+                    );
+                    draw_coffee_icon(
+                        ui.painter(),
+                        core_rect.center(),
+                        if core_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        },
+                    );
+                    if core_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if core_resp.clicked() {
+                        open_core_info_req = true;
+                    }
+
+                    let edit_rect = Rect::from_center_size(
+                        Pos2::new(core_rect.center().x - icon_step, hdr_rect.center().y),
                         Vec2::splat(icon_btn_sz),
                     );
                     let edit_resp = ui.interact(

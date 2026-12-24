@@ -5,8 +5,8 @@ use super::icons::{
 };
 use super::ripple::handle_icon_ripple;
 use super::theme::{
-    ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha, modal_visibility_alpha,
-    ACCENT_DANGER, TEXT_PRIMARY,
+    clicked_outside_rect, ease_out_cubic, font_inter, font_unbounded, lerp_f32, modal_fade_alpha,
+    modal_visibility_alpha, ACCENT_DANGER, TEXT_PRIMARY,
 };
 use super::widgets::{
     draw_light_pill_button, eval_progress_close_anim, paint_progress_finish_pill, truncate_text,
@@ -104,6 +104,15 @@ impl JavaModalState {
                 .done_start
                 .map(|t0| ((now - t0) as f32) >= 0.50)
                 .unwrap_or(false)
+    }
+
+    pub fn current_alpha(&self, ctx: &egui::Context) -> f32 {
+        let (vis, _) = modal_visibility_alpha(ctx, self.fade_start, self.closing_start);
+        let fin = self
+            .done_start
+            .map(|t0| eval_progress_close_anim(ctx, t0).window_alpha)
+            .unwrap_or(1.0);
+        vis * fin
     }
 }
 
@@ -469,7 +478,12 @@ impl LocalyApp {
                     });
             });
 
-        if !is_closing && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+        let is_topmost = self.core_library_modal.is_none() && self.java_modal.is_none();
+        if !is_closing
+            && is_topmost
+            && (ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
+                || clicked_outside_rect(ctx, card_rect, modal.fade_start))
+        {
             request_close = true;
         }
 
@@ -478,8 +492,10 @@ impl LocalyApp {
             self.core_library_modal = Some(CoreLibraryModal::new(
                 modal.server_id.clone(),
                 modal.server_folder.clone(),
-                now - 1.0,
+                now,
             ));
+            modal.closing_start = Some(now);
+            self.core_info_modal = Some(modal);
             ctx.request_repaint();
         } else if request_close {
             modal.closing_start = Some(ctx.input(|i| i.time));
@@ -540,8 +556,6 @@ impl LocalyApp {
             return;
         }
 
-        let has_parent_modal = self.core_library_modal.is_some() || self.server_modal.is_some();
-
         let finish_anim = modal
             .done_start
             .map(|t0| eval_progress_close_anim(ctx, t0));
@@ -584,12 +598,17 @@ impl LocalyApp {
                 format!("Замените на Java {} для этой версии", recommended),
                 "заменить",
             ),
+            JavaIssue::Arch32Bit { recommended, .. } => (
+                "Установлена 32-битная Java",
+                format!("Для >1 ГБ ОЗУ нужна 64-битная Java {}", recommended),
+                "скачать",
+            ),
         };
 
         egui::Area::new(egui::Id::new("java_missing_modal_card"))
             .fixed_pos(card_rect.min)
             .default_size(card_rect.size())
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Debug)
             .show(ctx, |ui| {
                 ui.multiply_opacity(fade_alpha);
                 ui.set_min_size(card_rect.size());
@@ -745,25 +764,17 @@ impl LocalyApp {
             });
         }
 
-        if !is_busy && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+        if !is_busy
+            && (ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
+                || clicked_outside_rect(ctx, card_rect, modal.fade_start))
+        {
             close_modal = true;
         }
 
         if close_modal {
-            let now = ctx.input(|i| i.time);
-            if has_parent_modal {
-                if let Some(ref mut draft) = self.server_modal {
-                    draft.fade_start = now - 1.0;
-                }
-                if let Some(ref mut lib) = self.core_library_modal {
-                    lib.window_fade_start = now - 1.0;
-                }
-                ctx.request_repaint();
-            } else {
-                modal.closing_start = Some(now);
-                self.java_modal = Some(modal);
-                ctx.request_repaint();
-            }
+            modal.closing_start = Some(ctx.input(|i| i.time));
+            self.java_modal = Some(modal);
+            ctx.request_repaint();
         } else {
             self.java_modal = Some(modal);
         }
@@ -873,16 +884,37 @@ impl LocalyApp {
                     });
             });
 
-        if !is_closing && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !is_closing
+            && (ctx.input(|i| i.key_pressed(Key::Escape))
+                || clicked_outside_rect(ctx, card_rect, modal.fade_start))
+        {
             request_close = true;
         }
 
         if let Some(delete_root) = choice {
             if delete_root {
+                let removed_img = self
+                    .config
+                    .servers
+                    .iter()
+                    .find(|s| s.id == modal.server_id)
+                    .and_then(|s| s.image_path.clone());
                 self.manager
                     .stop_and_delete_folder(&modal.server_id, modal.folder.clone());
                 self.config.servers.retain(|s| s.id != modal.server_id);
                 self.core_cache.remove(&modal.server_id);
+                self.command_history.remove(&modal.server_id);
+                self.last_metrics_text.remove(&modal.server_id);
+                if let Some(img) = removed_img {
+                    let still_used = self
+                        .config
+                        .servers
+                        .iter()
+                        .any(|s| s.image_path.as_deref() == Some(img.as_str()));
+                    if !still_used {
+                        self.banner_cache.remove(&img);
+                    }
+                }
                 if self.config.selected_id.as_deref() == Some(modal.server_id.as_str()) {
                     self.config.selected_id = self.config.servers.first().map(|s| s.id.clone());
                 }

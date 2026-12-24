@@ -101,6 +101,7 @@ pub enum ServerCore {
     Arclight,
     Vanilla,
     Velocity,
+    BungeeCord,
     Unknown,
 }
 
@@ -126,6 +127,7 @@ impl ServerCore {
             ServerCore::Arclight => "Arclight",
             ServerCore::Vanilla => "Vanilla",
             ServerCore::Velocity => "Velocity",
+            ServerCore::BungeeCord => "BungeeCord",
             ServerCore::Unknown => "Unknown",
         }
     }
@@ -327,10 +329,9 @@ pub fn classify_core_name(s: &str) -> Option<ServerCore> {
         Some(ServerCore::Quilt)
     } else if lower.contains("paper") {
         Some(ServerCore::Paper)
-    } else if lower.contains("velocity")
-        || lower.contains("waterfall")
-        || lower.contains("bungee")
-    {
+    } else if lower.contains("bungee") {
+        Some(ServerCore::BungeeCord)
+    } else if lower.contains("velocity") || lower.contains("waterfall") {
         Some(ServerCore::Velocity)
     } else if lower.contains("fabric") {
         Some(ServerCore::Fabric)
@@ -403,6 +404,9 @@ pub fn detect_server_core(folder: &Path, launch_file: &str) -> ServerCore {
     }
     if folder.join("velocity.toml").exists() || folder.join("waterfall.yml").exists() {
         return ServerCore::Velocity;
+    }
+    if folder.join("proxy.log.0").exists() || folder.join("locations.yml").exists() {
+        return ServerCore::BungeeCord;
     }
     if folder.join(".fabric").exists()
         || folder.join("fabric-server-launcher.properties").exists()

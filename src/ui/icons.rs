@@ -11,9 +11,11 @@ const SVG_ICON_CACHE_KEY: &str = "localy_svg_icon_cache";
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SvgIcon {
     Check,
+    Coffee,
     Copy,
     Folder,
     Forge,
+    Link,
     Mods,
     Paper,
     Pencil,
@@ -29,33 +31,60 @@ pub enum SvgIcon {
 }
 
 impl SvgIcon {
-    fn png_bytes(self) -> &'static [u8] {
+    fn svg_bytes(self) -> &'static [u8] {
         match self {
-            SvgIcon::Check => include_bytes!("../../assets/icons/check.png"),
-            SvgIcon::Copy => include_bytes!("../../assets/icons/copy.png"),
-            SvgIcon::Folder => include_bytes!("../../assets/icons/folder.png"),
-            SvgIcon::Forge => include_bytes!("../../assets/icons/forge.png"),
-            SvgIcon::Mods => include_bytes!("../../assets/icons/mods.png"),
-            SvgIcon::Paper => include_bytes!("../../assets/icons/paper.png"),
-            SvgIcon::Pencil => include_bytes!("../../assets/icons/pencil.png"),
-            SvgIcon::Plugin => include_bytes!("../../assets/icons/plugin.png"),
-            SvgIcon::Plus => include_bytes!("../../assets/icons/plus.png"),
-            SvgIcon::Purpur => include_bytes!("../../assets/icons/purpur.png"),
-            SvgIcon::Reverse => include_bytes!("../../assets/icons/reverse.png"),
-            SvgIcon::RightArrow => include_bytes!("../../assets/icons/right_arrow.png"),
-            SvgIcon::Server => include_bytes!("../../assets/icons/server.png"),
-            SvgIcon::Trash => include_bytes!("../../assets/icons/trash.png"),
-            SvgIcon::Version => include_bytes!("../../assets/icons/version.png"),
-            SvgIcon::Warning => include_bytes!("../../assets/icons/warning.png"),
+            SvgIcon::Check => include_bytes!("../../assets/icons/check.svg"),
+            SvgIcon::Coffee => include_bytes!("../../assets/icons/coffee.svg"),
+            SvgIcon::Copy => include_bytes!("../../assets/icons/copy.svg"),
+            SvgIcon::Folder => include_bytes!("../../assets/icons/folder.svg"),
+            SvgIcon::Forge => include_bytes!("../../assets/icons/forge.svg"),
+            SvgIcon::Link => include_bytes!("../../assets/icons/link.svg"),
+            SvgIcon::Mods => include_bytes!("../../assets/icons/mods.svg"),
+            SvgIcon::Paper => include_bytes!("../../assets/icons/paper.svg"),
+            SvgIcon::Pencil => include_bytes!("../../assets/icons/pencil.svg"),
+            SvgIcon::Plugin => include_bytes!("../../assets/icons/plugin.svg"),
+            SvgIcon::Plus => include_bytes!("../../assets/icons/plus.svg"),
+            SvgIcon::Purpur => include_bytes!("../../assets/icons/purpur.svg"),
+            SvgIcon::Reverse => include_bytes!("../../assets/icons/reverse.svg"),
+            SvgIcon::RightArrow => include_bytes!("../../assets/icons/right_arrow.svg"),
+            SvgIcon::Server => include_bytes!("../../assets/icons/server.svg"),
+            SvgIcon::Trash => include_bytes!("../../assets/icons/trash.svg"),
+            SvgIcon::Version => include_bytes!("../../assets/icons/version.svg"),
+            SvgIcon::Warning => include_bytes!("../../assets/icons/warning.svg"),
+        }
+    }
+
+    const fn aspect(self) -> f32 {
+        match self {
+            SvgIcon::Check => 18.0 / 13.0,
+            SvgIcon::Coffee => 1.0,
+            SvgIcon::Copy => 1.0,
+            SvgIcon::Folder => 23.0 / 21.0,
+            SvgIcon::Forge => 134.0 / 67.0,
+            SvgIcon::Link => 1.0,
+            SvgIcon::Mods => 1.0,
+            SvgIcon::Paper => 1.0,
+            SvgIcon::Pencil => 1.0,
+            SvgIcon::Plugin => 15.0 / 16.0,
+            SvgIcon::Plus => 1.0,
+            SvgIcon::Purpur => 88.0 / 100.0,
+            SvgIcon::Reverse => 20.0 / 24.0,
+            SvgIcon::RightArrow => 1.0,
+            SvgIcon::Server => 1.0,
+            SvgIcon::Trash => 20.0 / 22.0,
+            SvgIcon::Version => 1.0,
+            SvgIcon::Warning => 1.0,
         }
     }
 
     fn key_name(self) -> &'static str {
         match self {
             SvgIcon::Check => "svg_icon_check",
+            SvgIcon::Coffee => "svg_icon_coffee",
             SvgIcon::Copy => "svg_icon_copy",
             SvgIcon::Folder => "svg_icon_folder",
             SvgIcon::Forge => "svg_icon_forge",
+            SvgIcon::Link => "svg_icon_link",
             SvgIcon::Mods => "svg_icon_mods",
             SvgIcon::Paper => "svg_icon_paper",
             SvgIcon::Pencil => "svg_icon_pencil",
@@ -74,34 +103,71 @@ impl SvgIcon {
 
 #[derive(Clone, Default)]
 struct SvgIconCache {
-    textures: HashMap<SvgIcon, (TextureHandle, f32)>,
+    ppp_bits: u32,
+    textures: HashMap<(SvgIcon, u32, u32), TextureHandle>,
 }
 
-fn get_svg_icon_tex(ctx: &egui::Context, icon: SvgIcon) -> Option<(TextureHandle, f32)> {
+fn rasterize_svg(svg_bytes: &[u8], phys_w: u32, phys_h: u32) -> Option<ColorImage> {
+    let opt = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers::default();
+    let tree = resvg::usvg::Tree::from_data(svg_bytes, &opt, &resolvers).ok()?;
+    let tree_size = tree.size();
+    if tree_size.width() <= 0.0 || tree_size.height() <= 0.0 {
+        return None;
+    }
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(phys_w, phys_h)?;
+    let sx = phys_w as f32 / tree_size.width();
+    let sy = phys_h as f32 / tree_size.height();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
+    let pixels: Vec<Color32> = pixmap
+        .data()
+        .chunks_exact(4)
+        .map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3]))
+        .collect();
+    Some(ColorImage {
+        size: [phys_w as usize, phys_h as usize],
+        pixels,
+    })
+}
+
+fn get_svg_icon_tex(
+    ctx: &egui::Context,
+    icon: SvgIcon,
+    phys_w: u32,
+    phys_h: u32,
+    ppp: f32,
+) -> Option<TextureHandle> {
+    let ppp_bits = ppp.to_bits();
+    let key = (icon, phys_w, phys_h);
     let cached = ctx.data(|d| {
         d.get_temp::<SvgIconCache>(egui::Id::new(SVG_ICON_CACHE_KEY))
-            .and_then(|c| c.textures.get(&icon).cloned())
+            .filter(|c| c.ppp_bits == ppp_bits)
+            .and_then(|c| c.textures.get(&key).cloned())
     });
     if cached.is_some() {
         return cached;
     }
 
-    let img = image::load_from_memory(icon.png_bytes()).ok()?;
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let aspect = w as f32 / h as f32;
-    let color_img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
-    let tex = ctx.load_texture(icon.key_name(), color_img, TextureOptions::LINEAR);
-    let entry = (tex, aspect);
+    let color_img = rasterize_svg(icon.svg_bytes(), phys_w, phys_h)?;
+    let tex = ctx.load_texture(
+        format!("{}_{}x{}", icon.key_name(), phys_w, phys_h),
+        color_img,
+        TextureOptions::LINEAR,
+    );
 
     ctx.data_mut(|d| {
         let cache = d.get_temp_mut_or_default::<SvgIconCache>(egui::Id::new(SVG_ICON_CACHE_KEY));
-        cache.textures.insert(icon, entry.clone());
+        if cache.ppp_bits != ppp_bits {
+            cache.textures.clear();
+            cache.ppp_bits = ppp_bits;
+        }
+        cache.textures.insert(key, tex.clone());
     });
-    Some(entry)
+    Some(tex)
 }
 
 pub fn draw_svg_icon(
@@ -111,15 +177,23 @@ pub fn draw_svg_icon(
     max_dim: f32,
     color: Color32,
 ) {
-    let Some((tex, aspect)) = get_svg_icon_tex(painter.ctx(), icon) else {
-        return;
-    };
-    let size = if aspect >= 1.0 {
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point().max(0.5);
+    let aspect = icon.aspect();
+    let raw_size = if aspect >= 1.0 {
         Vec2::new(max_dim, max_dim / aspect)
     } else {
         Vec2::new(max_dim * aspect, max_dim)
     };
-    let rect = Rect::from_center_size(center, size);
+    let phys_w = (raw_size.x * ppp).round().max(1.0) as u32;
+    let phys_h = (raw_size.y * ppp).round().max(1.0) as u32;
+    let Some(tex) = get_svg_icon_tex(ctx, icon, phys_w, phys_h, ppp) else {
+        return;
+    };
+    let logical_size = Vec2::new(phys_w as f32 / ppp, phys_h as f32 / ppp);
+    let min_x = ((center.x - logical_size.x * 0.5) * ppp).round() / ppp;
+    let min_y = ((center.y - logical_size.y * 0.5) * ppp).round() / ppp;
+    let rect = Rect::from_min_size(Pos2::new(min_x, min_y), logical_size);
     painter.image(
         tex.id(),
         rect,
@@ -136,7 +210,12 @@ pub fn draw_server_core_icon(
     color: Color32,
 ) {
     if let Some(tex) = custom_tex {
-        let icon_rect = Rect::from_center_size(center, Vec2::splat(16.0));
+        let ppp = ui.ctx().pixels_per_point().max(0.5);
+        let phys = (16.0 * ppp).round().max(1.0);
+        let logical = phys / ppp;
+        let min_x = ((center.x - logical * 0.5) * ppp).round() / ppp;
+        let min_y = ((center.y - logical * 0.5) * ppp).round() / ppp;
+        let icon_rect = Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::splat(logical));
         egui::Image::new((tex.id(), icon_rect.size()))
             .tint(color)
             .paint_at(ui, icon_rect);
@@ -202,22 +281,8 @@ pub fn draw_server_core_icon(
         ServerCore::Vanilla => {
             draw_svg_icon(painter, SvgIcon::Plugin, center, 15.0, color);
         }
-        ServerCore::Velocity => {
-            let stroke = Stroke::new(2.0_f32, color);
-            painter.line_segment(
-                [
-                    Pos2::new(center.x - 6.0, center.y - 5.0),
-                    Pos2::new(center.x, center.y + 5.5),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(center.x, center.y + 5.5),
-                    Pos2::new(center.x + 6.0, center.y - 5.0),
-                ],
-                stroke,
-            );
+        ServerCore::Velocity | ServerCore::BungeeCord => {
+            draw_link_icon(painter, center, color);
         }
         _ => {
             painter.text(
@@ -306,11 +371,10 @@ pub fn draw_pencil_underline_icon(painter: &egui::Painter, center: Pos2, color: 
         13.5,
         color,
     );
+    let ppp = painter.ctx().pixels_per_point().max(0.5);
+    let y = ((center.y + 7.0) * ppp).round() / ppp;
     painter.line_segment(
-        [
-            Pos2::new(center.x - 6.5, center.y + 7.0),
-            Pos2::new(center.x + 6.5, center.y + 7.0),
-        ],
+        [Pos2::new(center.x - 6.5, y), Pos2::new(center.x + 6.5, y)],
         Stroke::new(1.35_f32, color),
     );
 }
@@ -335,7 +399,7 @@ pub fn draw_check_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
 }
 
 pub fn draw_check_icon_small(painter: &egui::Painter, center: Pos2, color: Color32) {
-    draw_svg_icon(painter, SvgIcon::Check, center, 8.5, color);
+    draw_svg_icon(painter, SvgIcon::Check, center, 9.5, color);
 }
 
 pub fn draw_chevron_right_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
@@ -369,15 +433,23 @@ pub fn draw_swap_arrows_icon(painter: &egui::Painter, center: Pos2, color: Color
 }
 
 pub fn draw_server_rack_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    draw_svg_icon(painter, SvgIcon::Server, center, 17.0, color);
+    draw_svg_icon(painter, SvgIcon::Server, center, 18.0, color);
 }
 
 pub fn draw_box_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    draw_svg_icon(painter, SvgIcon::Plugin, center, 13.0, color);
+    draw_svg_icon(painter, SvgIcon::Plugin, center, 14.0, color);
 }
 
 pub fn draw_mod_arrows_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    draw_svg_icon(painter, SvgIcon::Mods, center, 13.0, color);
+    draw_svg_icon(painter, SvgIcon::Mods, center, 14.0, color);
+}
+
+pub fn draw_link_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    draw_svg_icon(painter, SvgIcon::Link, center, 14.0, color);
+}
+
+pub fn draw_coffee_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    draw_svg_icon(painter, SvgIcon::Coffee, center, 16.0, color);
 }
 
 pub fn draw_core_type_icons_right(
@@ -385,19 +457,20 @@ pub fn draw_core_type_icons_right(
     right_center: Pos2,
     is_vanilla: bool,
     is_modded: bool,
+    is_proxy: bool,
     color: Color32,
 ) {
-    if is_vanilla && is_modded {
-        draw_mod_arrows_icon(painter, right_center, color);
-        draw_box_icon(
-            painter,
-            Pos2::new(right_center.x - 16.0, right_center.y),
-            color,
-        );
-    } else if is_vanilla {
-        draw_box_icon(painter, right_center, color);
-    } else if is_modded {
-        draw_mod_arrows_icon(painter, right_center, color);
+    let mut x = right_center.x;
+    if is_proxy {
+        draw_link_icon(painter, Pos2::new(x, right_center.y), color);
+        x -= 16.0;
+    }
+    if is_modded {
+        draw_mod_arrows_icon(painter, Pos2::new(x, right_center.y), color);
+        x -= 16.0;
+    }
+    if is_vanilla {
+        draw_box_icon(painter, Pos2::new(x, right_center.y), color);
     }
 }
 

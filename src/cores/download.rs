@@ -37,6 +37,8 @@ pub fn suggested_jar_filename(kind: CoreKind, entry: &CoreVersionEntry) -> Strin
         CoreKind::NeoForge => "neoforge-installer",
         CoreKind::Mohist => "mohist",
         CoreKind::Arclight => "arclight",
+        CoreKind::Velocity => "velocity",
+        CoreKind::BungeeCord => "bungeecord",
     };
     format!("{}-{}.jar", prefix, entry.version)
 }
@@ -302,7 +304,7 @@ fn resolve_download_url(
                 .ok_or_else(|| "Для этой версии Vanilla отсутствует server.jar".to_string())?;
             Ok((url.to_string(), format!("vanilla-{}.jar", entry.version)))
         }
-        CoreKind::Paper | CoreKind::Folia => {
+        CoreKind::Paper | CoreKind::Folia | CoreKind::Velocity => {
             let project = &entry.download_hint;
             let builds_url = format!(
                 "https://fill.papermc.io/v3/projects/{}/versions/{}/builds",
@@ -344,7 +346,11 @@ fn resolve_download_url(
             entry.download_hint.clone(),
             format!("purpur-{}.jar", entry.version),
         )),
-        CoreKind::Leaf | CoreKind::CanvasMC | CoreKind::Pufferfish | CoreKind::DivineMC => {
+        CoreKind::Leaf
+        | CoreKind::CanvasMC
+        | CoreKind::Pufferfish
+        | CoreKind::DivineMC
+        | CoreKind::BungeeCord => {
             let clean_url = entry
                 .download_hint
                 .split("#build=")

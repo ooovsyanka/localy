@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -78,6 +79,32 @@ pub fn find_any_managed_java() -> Option<PathBuf> {
     None
 }
 
+pub fn is_system_java_64bit() -> bool {
+    static CACHED: OnceLock<bool> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let mut cmd = Command::new("java");
+        cmd.arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .to_lowercase();
+        combined.contains("64-bit")
+    })
+}
+
 pub fn has_any_java() -> bool {
     is_java_installed() || find_any_managed_java().is_some()
 }
@@ -89,11 +116,14 @@ pub fn resolve_java_executable(configured: &str) -> String {
             return trimmed.to_string();
         }
     }
-    if is_java_installed() {
+    if is_java_installed() && is_system_java_64bit() {
         return "java".to_string();
     }
     if let Some(managed) = find_any_managed_java() {
         return managed.to_string_lossy().to_string();
+    }
+    if is_java_installed() {
+        return "java".to_string();
     }
     if trimmed.is_empty() {
         "java".to_string()
